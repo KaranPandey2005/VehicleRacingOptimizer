@@ -271,9 +271,10 @@ closed — not a raw polar ring of noisy hits.
 existing `Simulator`. Cars stay the current JSON vehicles (Subaru BRZ,
 Honda Fit, FIA F3). Modes stay Attack / Race / Safe (friction-circle
 caps 1.00 / 0.92 / 0.75). The racing line uses the existing solver:
-greedy outside-apex-outside, then the CasADi/IPOPT polish **only when
-the fitted track has 8 corners or fewer**. A wiggly scan that is not
-simplified past 8 corners gets the greedy line only. The output is a
+greedy outside-apex-outside, then a CasADi/IPOPT polish whenever CasADi
+is available. IPOPT uses 25 iterations when the NLP has 12 or fewer
+decision variables (`n_z = 2 × corners`), and 8 iterations otherwise
+(Spa: 27 curvature peaks, 54 variables → 8). The output is a
 simulated racing line and lap time, plotted like the current track plot
 (centerline plus speed-colored line). It does not drive a physical car.
 A printed figure is a top-down plot. A 3D-printed track would only be
