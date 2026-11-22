@@ -81,10 +81,20 @@ def test_json_round_trip_keeps_gears_and_curve():
     assert np.isclose(v2.thermal["t_opt_c"], 80.0)
 
 
-def test_one_g_corner_still_matches_classic_formula_per_axle():
+def test_one_g_corner_lambda_zero_matches_classic_formula():
+    vehicle = Vehicle(downforce_coefficient=0.0, drag_coefficient=0.0,
+                      frontal_area=2.0, tire_mu=1.2, top_speed=100.0)
+    tire = TireModel(mu=1.2, load_sensitivity=0.0)
+    radius = 50.0
+    v = corner_speed_limit(1.0 / radius, vehicle, tire)
+    assert np.isclose(v, np.sqrt(1.2 * G * radius), rtol=1e-6)
+
+
+def test_one_g_corner_with_load_sensitivity_is_slower_than_classic():
     vehicle = Vehicle(downforce_coefficient=0.0, drag_coefficient=0.0,
                       frontal_area=2.0, tire_mu=1.2, top_speed=100.0)
     tire = TireModel(mu=1.2, load_sensitivity=0.15)
     radius = 50.0
     v = corner_speed_limit(1.0 / radius, vehicle, tire)
-    assert np.isclose(v, np.sqrt(1.2 * G * radius), rtol=1e-5)
+    v_classic = np.sqrt(1.2 * G * radius)
+    assert v < v_classic - 0.05

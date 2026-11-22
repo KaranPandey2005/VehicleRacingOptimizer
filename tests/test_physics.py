@@ -15,7 +15,7 @@ def make_vehicle_no_aero(**overrides):
 def test_corner_speed_limit_matches_classic_formula_with_no_aero():
     # With zero downforce, v_max should reduce exactly to sqrt(mu*g*r)
     vehicle = make_vehicle_no_aero()
-    tire = TireModel(mu=vehicle.tire_mu)
+    tire = TireModel(mu=vehicle.tire_mu, load_sensitivity=0.0)
     radius = 50.0
     curvature = 1.0 / radius
     v = corner_speed_limit(curvature, vehicle, tire)

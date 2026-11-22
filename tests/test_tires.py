@@ -81,6 +81,23 @@ def test_from_vehicle_reads_pacejka_block():
     assert tire.By == 11.0
     assert tire.mu_x == 1.4
     assert tire.effective_mu_x() == 1.4
+    assert tire.peak_scale() == 1.0
+
+
+def test_from_vehicle_reads_camber_and_pressure():
+    v = Vehicle(tire_mu=1.15, pacejka={
+        "camber_static_deg": -2.5,
+        "camber_sensitivity": 0.04,
+        "pressure_kpa": 160.0,
+        "pressure_ref_kpa": 140.0,
+        "pressure_sensitivity": 0.1,
+    })
+    tire = TireModel.from_vehicle(v)
+    assert tire.camber_static_deg == -2.5
+    assert tire.camber_sensitivity == 0.04
+    assert tire.pressure_kpa == 160.0
+    assert tire.pressure_sensitivity == 0.1
+    assert tire.peak_scale() != 1.0
 
 
 def test_vehicle_json_round_trip():

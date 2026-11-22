@@ -14,15 +14,15 @@ modes (the optimizer is not allowed as close to the walls).
 Attack minimizes lap time. Race/Safe trade seconds for lower u and more
 distance from the painted edge.
 
-QSS uses bicycle axle forces (Phase 10b). Tire temperature/wear is a
-3-zone flying-lap pass (Phase 10c). A stint is Simulator(n_laps), not
-inside this J.
+QSS uses bicycle yaw split with 4-corner load transfer on D. Tire
+temperature/wear is a 3-zone flying-lap pass (Phase 10c, still per axle).
+A stint is Simulator(n_laps), not inside this J.
 """
 
 from dataclasses import dataclass
 import numpy as np
 
-from src.physics.dynamics import G, axle_peaks
+from src.physics.dynamics import G, axle_peaks, corner_loads
 from src.vehicle.aero import RHO_AIR_SEA_LEVEL
 from src.vehicle.bicycle import (
     lateral_axle_forces, reconstruct_slips, split_longitudinal_force,
@@ -71,6 +71,10 @@ def forces_along_profile(profile, vehicle, tire, rho=RHO_AIR_SEA_LEVEL):
         vehicle, tire, v, a_lon=tel["a_lon"], rho=rho, u_max=1.0,
         cos_theta=cos_th, kappa_v=kappa_v, sin_phi=sin_phi, curvature=kappa,
     )
+    n_fl, n_fr, n_rl, n_rr = corner_loads(
+        vehicle, v, a_lon=tel["a_lon"], rho=rho,
+        cos_theta=cos_th, kappa_v=kappa_v, sin_phi=sin_phi, curvature=kappa,
+    )
     fy_f, fy_r = lateral_axle_forces(vehicle, fy)
     fx_f, fx_r = split_longitudinal_force(vehicle, fx)
     u_f = friction_utilization(fx_f, fy_f, dx_f, dy_f)
@@ -93,6 +97,10 @@ def forces_along_profile(profile, vehicle, tire, rho=RHO_AIR_SEA_LEVEL):
         "normal_load": n_load,
         "n_front": n_f,
         "n_rear": n_r,
+        "n_fl": n_fl,
+        "n_fr": n_fr,
+        "n_rl": n_rl,
+        "n_rr": n_rr,
         "alpha_f": alpha_f,
         "alpha_r": alpha_r,
         "kappa_f": kappa_f,

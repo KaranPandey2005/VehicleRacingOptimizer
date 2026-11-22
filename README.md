@@ -6,9 +6,10 @@ engineering goal of this project is that the result should depend on **which
 car** you simulate, not just the track shape.
 
 > **Status:** Phases 1–8 plus Phase 10a–10c physics (torque/axle split,
-> Pacejka bicycle tires, 3-zone thermal/wear + optional stint), centerline
-> elevation z(s), optional bank φ(s) (default 0; Spa has none), and a spatial
-> wet line μ(s,n).
+> Pacejka bicycle tires with 4-corner load transfer, 3-zone thermal/wear +
+> optional stint), centerline elevation z(s), optional bank φ(s) (default 0;
+> Spa has none), a spatial wet line μ(s,n), lap replay with sectors, and a
+> desktop driver HUD (Δ vs the previous sim lap on the same track).
 > Nothing here is validated against a real vehicle or track unless explicitly
 > stated — treat all numbers as illustrative engineering-simulation output,
 > not ground truth.
@@ -21,8 +22,9 @@ car** you simulate, not just the track shape.
 - Models a configurable vehicle (mass, powertrain, drivetrain, drag, downforce,
   brakes, tire grip) loaded from JSON. Drive force comes from a torque curve
   × gears; FWD/RWD/AWD and brake bias use front/rear load transfer.
-- Computes speed-dependent tire grip (axle-equivalent Pacejka peaks on a
-  bicycle, elliptical combined slip, load sensitivity, 3-zone μ(T_surface) and wear)
+- Computes speed-dependent tire grip (Pacejka peaks on a bicycle with
+  4-corner left/right load transfer, elliptical combined slip, load
+  sensitivity, optional camber/inflation scale on D, 3-zone μ(T_surface) and wear)
   and aerodynamic downforce/drag.
 - Solves a vehicle-specific speed profile along a line using the standard
   **quasi-steady-state forward-backward pass**.
@@ -32,12 +34,19 @@ car** you simulate, not just the track shape.
 - Integrates lap time and derives telemetry (speed, g's, friction utilization).
 - Plots the track, a speed-colored racing line, and telemetry channels.
 - Desktop GUI (`python3 -m app.gui`) to pick car / track / mode / weather / line
-  and run the same Simulator without the CLI.
+  and run the same Simulator without the CLI. After a run, **Lap replay**
+  plays a dot along the line at QSS \(v(s)\) (slows in braking, speeds up on
+  straights) with a speedometer, sector times, and lap time. Spa uses
+  FIA-style S1–S3 (Les Combes / Stavelot / finish); the rectangle and
+  chicane get four created sectors. **Open HUD** is a sim-coach popup
+  (mini line, estimated 4-corner loads, Δ vs the previous lap on this
+  track). It is not a live LiDAR gap, not TPMS, and not driving advice.
 - Every completed lap (including unvalidated / fallback runs) appends one row
   to `data/results/runs.db` (tracked in git).
 
-**Deferred:** a banked bowl / φ(n) (high-line) and validation against real
-laps (Phase 9).
+**Deferred:** a banked bowl / φ(n) (high-line), validation against real
+laps (Phase 9), and a **measured track** (LiDAR walls or a driven GPS path)
+fed into this same optimizer and HUD (Phase 11).
 
 ## Quick start
 
@@ -67,7 +76,7 @@ VehicleRacingOptimizer/
 │   ├── vehicle/
 │   │   ├── vehicle.py       # Vehicle config dataclass, JSON load/save
 │   │   ├── powertrain.py    # torque curve × gears (Phase 10a)
-│   │   ├── tires.py         # Pacejka MF peaks + ellipse (Phase 10b)
+│   │   ├── tires.py         # Pacejka MF peaks + ellipse; camber/inflation on D
 │   │   ├── bicycle.py       # two-axle yaw split + slip reconstruct
 │   │   ├── thermal.py       # 3-zone T(s) + wear / stint μ(W) (Phase 10c)
 │   │   └── aero.py          # drag / downforce (quadratic-in-speed)
@@ -85,15 +94,18 @@ VehicleRacingOptimizer/
 │   │   ├── simulator.py     # Simulator: ties track+vehicle+tire+mode together
 │   │   └── results.py       # append each completed lap to SQLite
 │   └── visualization/
-│       └── track_plot.py    # matplotlib: track layout, speed map, telemetry
+│       ├── track_plot.py    # matplotlib: track layout, speed map, telemetry
+│       ├── lap_replay.py    # sector splits + QSS playback interpolation
+│       └── driver_hud.py    # ghost Δt + 4-corner sample at centerline s
 ├── data/
-│   ├── tracks/               # (reserved for imported/saved track JSON)
+│   ├── tracks/               # spa.csv today; reserved for lidar/GPS imports (Phase 11)
 │   ├── vehicles/              # subaru_brz.json, honda_fit.json, fia_f3.json
 │   └── results/runs.db        # SQLite run log (one row per completed lap)
 ├── tests/                     # pytest suite (also runnable via tests/_run_all.py without pytest)
 └── app/
     ├── main.py                # CLI demo entry point
     ├── gui.py                 # Phase 8 PySide6 GUI
+    ├── hud.py                 # always-on-top driver HUD dialog
     └── session.py             # shared car/track/run setup for CLI + GUI
 ```
 
@@ -127,14 +139,15 @@ the JSON label.
 F_drag       = 0.5 * rho * C_D * A * v^2
 F_downforce  = 0.5 * rho * C_L * A * v^2
 N_f, N_r     = static split + Cop*downforce ± m a_x h / L
-D_y,i        = μ_y(N_i) * N_i     (Pacejka peak; μ load-sensitive)
-D_x,i        = μ_x(N_i) * N_i
+ΔN           = m a_y h / t        (ay > 0 loads the right; χ = roll stiffness)
+D_y,corner   = μ_y(N) * N * peak_scale   (inner/outer; λ bites here)
 F_y,f        = (b/L) * m v^2 |κ|  (bicycle yaw balance, not load split)
 F_y,r        = (a/L) * m v^2 |κ|
-(Fx/Dx)^2 + (Fy/Dy)^2  <=  u_max^2
+(Fx/Dx)^2 + (Fy/Dy)^2  <=  u_max^2   (ellipse leftover summed per corner)
 ```
-The first axle to hit `D_y` limits the corner (understeer if the front
-saturates first). B, C, E reconstruct slip angle/ratio for telemetry; they
+The first axle to hit `D_y` (sum of inner+outer) limits the corner
+(understeer if the front saturates first). Default camber/inflation
+`peak_scale` is 1. B, C, E reconstruct slip angle/ratio for telemetry; they
 do not change the QSS speed limit. Coefficients in the vehicle JSON are
 illustrative, not a fitted tire.
 
@@ -193,11 +206,13 @@ worse. This is not a crash-probability model. Tire temperature is Phase 10c.
 
 ## Known limitations (intentional, tracked for later phases)
 
-- Tire model is an axle-equivalent Pacejka sine MF on a bicycle, with an
-  elliptical combined-slip envelope, lumped load sensitivity, and a 3-zone
-  thermal/wear pass (surface grip). **Not yet:** a fitted tire, a 3D carcass
-  mesh, compound, camber, inflation, or left/right load transfer. A stint
-  is a frozen-line post-pass (`n_laps`), not part of the racing-line NLP.
+- Tire model is a Pacejka sine MF on a bicycle, with an elliptical
+  combined-slip envelope, load sensitivity, 4-corner left/right transfer,
+  optional camber/inflation scales on D, and a 3-zone thermal/wear pass
+  (surface grip, still per axle). **Not yet:** a fitted tire, a 3D carcass
+  mesh, compound, or roll-camber gain. Default camber/pressure are identity
+  (JSON cars do not invent an F3 setup). A stint is a frozen-line post-pass
+  (`n_laps`), not part of the racing-line NLP.
 - Elevation is centerline `z(s)` plus optional `φ(s)` (default 0). Not a
   3D bowl / `φ(n)`, so the optimizer cannot pick a high-line. Spa `φ = 0`.
   Heights are published circuit-plan altitudes interpolated between
@@ -210,6 +225,10 @@ worse. This is not a crash-probability model. Tire temperature is Phase 10c.
   ambient temperature.
 - No vehicle has been validated against real-world data — vehicle JSON
   files are clearly labeled "illustrative, unvalidated."
+- The driver HUD is a **laptop sim coach**: Δ vs the previous completed
+  run on the same track, estimated 4-corner loads, axle surface T. It is
+  not in-car, not TPMS, not a LiDAR gap to the car ahead, and not driving
+  advice. Sector times vs the previous lap are not on the HUD yet.
 
 ## Roadmap
 
@@ -223,68 +242,82 @@ worse. This is not a crash-probability model. Tire temperature is Phase 10c.
 | 6 | Weather (wire up `weather.py`) | ✅ Done (damp scale + wet μ(s,n)) |
 | 7 | Safety model + friction-circle / load-sensitive tires | ✅ Done |
 | 8 | PySide6 GUI | ✅ Done |
-| 9 | Validation against real data / other simulators | Planned (after more physics) |
+| — | Lap replay (QSS v(s), sectors, speedometer) | ✅ Done |
+| — | Driver HUD (line, estimated tires, Δ vs last lap) | ✅ Done (sim; not in-car) |
+| 9 | Validation against real data / other simulators | Planned |
 | 10a | Torque curve + F/R split / load transfer | ✅ Done |
 | 10b | Pacejka / bicycle tires | ✅ Done |
 | 10c | Lumped thermal / wear | ✅ Done |
 | — | Centerline elevation z(s) | ✅ Done |
 | — | True wet line μ(s,n) | ✅ Done (not rain intensity) |
 | — | Bank φ(s) | ✅ Done (default 0; Spa unbanked; not a bowl) |
-| 11 | Measured track from 2D LiDAR | Future goal |
+| — | 4-corner L/R transfer + camber/inflation on D | ✅ Done (not a carcass mesh) |
+| 11 | Measured track → this optimizer → HUD vs last lap | Future goal |
 
 Later physics: a banked bowl so `n(s)` can pick a high groove.
 
-### Phase 11: Measured track from 2D LiDAR
+### Phase 11: Measured track → optimizer → HUD
 
 Future goal. Not started. Not implemented.
 
-This phase is **measured track in, optimized line out**. It is not Phase 9
-(validation against real laps), not Phase 10a (torque curve and axle split,
-already done), and not Pacejka, thermal/wear, elevation, or a wet line.
+The product is **map a real loop, then use everything this repo already
+does.** LiDAR (or a driven GPS path) is only the **mapper**. The racing
+line still comes from the QSS optimizer given **this car, these tires,
+this weather**. The HUD already compares a sim lap to the previous one
+on the same track; Phase 11 is feeding it a *measured* circuit and
+showing sector splits vs that previous lap.
 
-**What the sensor gives.** A 2D spinning LiDAR (RPLidar or LD06 class; the
-lab unit is only about 72 points per spin and is too coarse for a clean
-wall) sits level in the middle of a physical loop, at wall height. One
-revolution returns a ring of points. Those points are the **walls**, not
-the racing line. A single flat scan does not see banking or curbs.
+```
+scan or drive a closed loop
+        ↓
+  closed centerline Track   (data/tracks/, same table as spa.csv)
+        ↓
+  Simulator (JSON car + Pacejka/thermal + dry/damp/wet)
+        ↓
+  optimized line + v(s)     (changes when μ, wear, or weather change)
+        ↓
+  GUI HUD: line, estimated 4-corner loads, Δ(s) and sectors vs last lap
+```
 
-**How the scan becomes a track this repo already understands.** Tracks are
-a closed sequence of `Straight(length)` and `Arc(radius, signed_angle)`
-segments, integrated analytically, which is why formula tracks close to
-about 1e-13 m. A raw scan will not close that tightly because of noise.
-The future work is to turn the ring into a centerline, simplify it to a
-few straights and arcs, and **force geometric closure** so `Track` can
-load it the same way it loads a formula track or the Spa centerline CSV.
+It is not Phase 9 (correlation). It does not range the kart ahead. It
+does not pick the line from the sensor. It is not a live in-car
+Catalyst clone.
 
-- If only one edge was taped, offset that edge by half the track width
-  to get the centerline.
-- If both walls were scanned, the centerline is the middle.
+**What the mapper gives.** Two equivalent inputs, both unfinished:
 
-`data/tracks/` is the reserved place for an imported track later. There
-is no LiDAR loader yet. When one exists, it should accept a closed
-`Straight`/`Arc` list (or an equivalent closed centerline table in the
-same spirit as `data/tracks/spa.csv`: `x_m`, `y_m`, and left/right
-half-widths) after the scan has already been simplified and forced
-closed — not a raw polar ring of noisy hits.
+- **2D LiDAR (lab / small loop).** A spinning unit at wall height returns
+  a ring of **walls**, not the racing line. One flat scan does not see
+  banking or curbs. The lab unit (~72 points/spin) is too coarse for a
+  clean wall; a denser 2D lidar can do a taped indoor loop. If only one
+  edge is taped, offset by half the track width; if both walls are
+  scanned, the centerline is the middle.
+- **Driven path (GPS or logged x,y).** The path of a reconnaissance lap
+  *is* a centerline (average a few laps if noisy). This is the practical
+  mapper for an outdoor kart track. Same importer as the lidar result:
+  a closed `x_m, y_m` table, optional left/right half-widths.
 
-**How the optimizer runs on it.** Feed that closed centerline into the
-existing `Simulator`. Cars stay the current JSON vehicles (Subaru BRZ,
-Honda Fit, FIA F3). Modes stay Attack / Race / Safe (friction-circle
-caps 1.00 / 0.92 / 0.75). The racing line uses the existing solver:
-greedy outside-apex-outside, then a CasADi/IPOPT polish whenever CasADi
-is available. IPOPT uses 25 iterations when the NLP has 12 or fewer
-decision variables (`n_z = 2 × corners`), and 8 iterations otherwise
-(Spa: 27 curvature peaks, 54 variables → 8). The output is a
-simulated racing line and lap time, plotted like the current track plot
-(centerline plus speed-colored line). It does not drive a physical car.
-A printed figure is a top-down plot. A 3D-printed track would only be
-those walls extruded, and that is out of scope for the software.
+Raw points will not close to 1e-13 m. Force geometric closure, then load
+like Spa. `data/tracks/` is reserved for that file. There is no lidar or
+GPX loader yet — do not dump a polar ring or a raw NMEA stream into
+`Track`.
 
-**What this phase is not.** It is not validation (Phase 9). Numbers stay
-illustrative and unvalidated. It is not elevation, Pacejka, tire
-thermal, or a wet line. It does not replace analytic tracks or Spa. It
-does not claim the scan closes to 1e-13 m. Closure of the fitted
-`Straight`/`Arc` list is the requirement. The raw points are noisy.
+**What is already wired downstream (do not rebuild).** Feed that
+`Track` into the existing `Simulator`. Cars stay the JSON vehicles
+(Subaru BRZ, Honda Fit, FIA F3 — illustrative). Modes stay Attack /
+Race / Safe. Weather still moves the line (`μ(s,n)` when wet). CasADi
+polishes when available (25 IPOPT iters if `n_z ≤ 12`, else 8; Spa is
+27 peaks / 54 vars → 8). Lap replay already plays QSS \(v(s)\) with
+FIA-style sectors on Spa and four created sectors on the rectangle.
+The HUD already shows the line, estimated corner loads, and
+`Δ = t_live(s) − t_ghost(s)` vs the previous completed run on the same
+track. Phase 11 still needs: the importer, HUD **sector** times vs that
+ghost, and (later) projecting a logged GPS lap onto the measured `s`.
+
+**What this phase is not.** Not validation. Numbers stay unvalidated.
+It does not replace analytic tracks or Spa. It does not claim the scan
+closes to 1e-13 m. It is not bumper-range timing, not TPMS, and not
+real-world driving guidance. A 3D-printed extrusion of the walls is
+out of scope.
 
 ## Testing
 
@@ -295,9 +328,10 @@ python tests/_run_all.py  # fallback runner if pytest isn't installed
 
 Coverage: track geometry closure and curvature correctness, tire/vehicle
 JSON round-trip, physics limits (corner-speed formula matches the classical
-closed form with zero downforce, downforce/grip/power monotonicity), and
-full-pipeline integration tests (positive finite lap time, speed never
-exceeds the corner limit, Safe mode is provably slower than Attack mode,
+closed form with zero downforce when λ = 0; 4-corner load sensitivity
+slows a 1 g turn), HUD ghost Δ vs self / slower lap, and full-pipeline
+integration tests (positive finite lap time, speed never exceeds the
+corner limit, Safe mode is provably slower than Attack mode,
 higher-power/higher-downforce/higher-grip vehicles are provably faster).
 
 ## Disclaimer

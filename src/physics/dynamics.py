@@ -8,21 +8,25 @@ Phase 10b: Pacejka peaks D_x, D_y on a bicycle. Lateral demand is split by
 lever arms (yaw-moment balance), not by instantaneous load. Combined slip
 is an ellipse so leftover drive/brake can use D_x ≠ D_y.
 
+Four-corner QSS (not a 3D carcass): each axle N is split inner/outer by
+quasi-static roll transfer. Camber/inflation scale D (defaults 1).
+
     N_f, N_r  = static split * cos(θ)cos(φ) + m v² κ_v + m v² κ sin(φ)
                 + Cop*downforce ± m a_x h / L
-    Grade gravity (-g sin θ) is applied in the QSS kinematic update, not here.
-    Bank φ does not add path gravity. φ = 0 unless the circuit has camber.
-    D_y,i     = u_max * μ_y(N_i) * N_i
-    D_x,i     = u_max * μ_x(N_i) * N_i
-    F_y,f     = (b/L) * m v^2 |kappa|
-    F_y,r     = (a/L) * m v^2 |kappa|
-    leftover  = D_x * sqrt(1 - (F_y / D_y)^2)
+    ay        = v² κ − g sin φ
+    ΔN        = m ay h / t          (ay > 0 loads the right)
+    ΔN_f      = χ ΔN,  ΔN_r = (1−χ) ΔN
+    D_y,i     = u_max * μ_y(N_i) * N_i * peak_scale
+    D_x,i     = u_max * μ_x(N_i) * N_i * peak_scale
+    F_y,f     = (b/L) * m v^2 |kappa|   (bicycle yaw; not load-proportional)
+    leftover  = sum of per-corner D_x * sqrt(1 - (F_y / D_y)^2)
 
 Drive uses only the driven axle(s). Brakes use brake_bias_front vs leftover.
+Open-diff (inner wheelspin) is not modeled — leftover is the sum of corners.
 
 On a grade, the corner cap is combined slip at a_path = 0 (Fx = drag + mg sin θ),
 not pure lateral. Bank: Fy = m v² κ − m g sin φ (signed). Flat-road lambda = 0,
-no aero, and φ = 0 still matches v = sqrt(mu g r).
+no aero, φ = 0, and identity camber/pressure still matches v = sqrt(mu g r).
 """
 
 import numpy as np
@@ -151,23 +155,134 @@ def _peak_at_load(mu0, n, n_ref, lam, u_max):
     return u_max * mu * n
 
 
-def axle_peaks(vehicle, tire, v, a_lon=0.0, rho=RHO_AIR_SEA_LEVEL, u_max=1.0,
-               cos_theta=1.0, kappa_v=0.0, sin_phi=0.0, curvature=0.0):
-    """Per-axle Pacejka peaks Dx, Dy (N) and normal loads at the current load."""
+def _track_width(vehicle):
+    t = float(vehicle.track_width)
+    return t if t > 0.8 else 0.8
+
+
+def _roll_stiffness_front(vehicle):
+    chi = getattr(vehicle, "roll_stiffness_front", 0.5)
+    return float(np.clip(chi, 0.0, 1.0))
+
+
+def _cg_height(vehicle):
+    h = float(vehicle.cg_height)
+    return h if h > 0.05 else 0.05
+
+
+def _apply_lat_transfer(n_axle, dN):
+    """Split axle load left/right. dN > 0 loads the right. Clip and conserve."""
+    half = 0.5 * n_axle
+    n_l = half - dN
+    n_r = half + dN
+    if isinstance(n_l, np.ndarray) and getattr(n_l, "ndim", 0) > 0:
+        n_r = np.where(n_l < 0.0, n_l + n_r, n_r)
+        n_l = np.maximum(n_l, 0.0)
+        n_l = np.where(n_r < 0.0, n_l + n_r, n_l)
+        n_r = np.maximum(n_r, 0.0)
+        return n_l, n_r
+    n_l = float(n_l)
+    n_r = float(n_r)
+    if n_l < 0.0:
+        n_r = n_l + n_r
+        n_l = 0.0
+    if n_r < 0.0:
+        n_l = n_l + n_r
+        n_r = 0.0
+    return max(n_l, 0.0), max(n_r, 0.0)
+
+
+def _split_lr(force, d_left, d_right):
+    """Split an axle force L/R in proportion to that corner's peak D."""
+    dl = np.maximum(np.asarray(d_left, dtype=float), 0.0)
+    dr = np.maximum(np.asarray(d_right, dtype=float), 0.0)
+    tot = dl + dr
+    tot_safe = np.maximum(tot, 1e-12)
+    w_l = np.where(tot > 1e-12, dl / tot_safe, 0.5)
+    f = np.asarray(force, dtype=float)
+    fl = w_l * f
+    fr = f - fl
+    if np.ndim(f) == 0 and np.ndim(np.asarray(d_left)) == 0:
+        return float(fl), float(fr)
+    return fl, fr
+
+
+def corner_loads(vehicle, v, a_lon=0.0, rho=RHO_AIR_SEA_LEVEL,
+                 cos_theta=1.0, kappa_v=0.0, sin_phi=0.0, curvature=0.0):
+    """
+    Four-corner normal loads (N): FL, FR, RL, RR.
+
+    Starts from axle_loads (static + aero + long transfer), then quasi-static
+    lateral transfer. ay = v² κ − g sin φ; ay > 0 (ISO left) loads the right.
+    χ = roll_stiffness_front. Inner N is clipped at 0; remainder goes outer.
+    """
     n_f, n_r = axle_loads(
         vehicle, v, a_lon=a_lon, rho=rho, cos_theta=cos_theta, kappa_v=kappa_v,
         sin_phi=sin_phi, curvature=curvature,
     )
+    like = n_f
+    v_b = _as_like(v, like)
+    k_b = _as_like(curvature, like)
+    s_b = _as_like(sin_phi, like)
+    ay = (np.asarray(v_b, dtype=float) ** 2 * np.asarray(k_b, dtype=float)
+          - G * np.asarray(s_b, dtype=float))
+    if np.ndim(ay) == 0:
+        ay = float(ay)
+    h = _cg_height(vehicle)
+    t = _track_width(vehicle)
+    chi = _roll_stiffness_front(vehicle)
+    dN = vehicle.mass * ay * h / t
+    n_fl, n_fr = _apply_lat_transfer(n_f, chi * dN)
+    n_rl, n_rr = _apply_lat_transfer(n_r, (1.0 - chi) * dN)
+    return n_fl, n_fr, n_rl, n_rr
+
+
+def _tire_peak_scale(tire):
+    fn = getattr(tire, "peak_scale", None)
+    if callable(fn):
+        return float(fn())
+    return 1.0
+
+
+def corner_peaks(vehicle, tire, v, a_lon=0.0, rho=RHO_AIR_SEA_LEVEL, u_max=1.0,
+                 cos_theta=1.0, kappa_v=0.0, sin_phi=0.0, curvature=0.0):
+    """Per-corner Dx, Dy (N) and normal loads. N_ref is static axle / 2."""
+    n_fl, n_fr, n_rl, n_rr = corner_loads(
+        vehicle, v, a_lon=a_lon, rho=rho, cos_theta=cos_theta, kappa_v=kappa_v,
+        sin_phi=sin_phi, curvature=curvature,
+    )
     nref_f, nref_r = static_axle_refs(vehicle)
+    nref_cf, nref_cr = 0.5 * nref_f, 0.5 * nref_r
     u_max = float(u_max)
     lam = tire.load_sensitivity
     mu_y = tire.effective_mu()
     mu_x = tire.effective_mu_x()
-    dy_f = _peak_at_load(mu_y, n_f, nref_f, lam, u_max)
-    dy_r = _peak_at_load(mu_y, n_r, nref_r, lam, u_max)
-    dx_f = _peak_at_load(mu_x, n_f, nref_f, lam, u_max)
-    dx_r = _peak_at_load(mu_x, n_r, nref_r, lam, u_max)
-    return dx_f, dy_f, dx_r, dy_r, n_f, n_r
+    scale = _tire_peak_scale(tire)
+
+    def _dx_dy(n, nref):
+        dx = _peak_at_load(mu_x, n, nref, lam, u_max) * scale
+        dy = _peak_at_load(mu_y, n, nref, lam, u_max) * scale
+        return dx, dy
+
+    dx_fl, dy_fl = _dx_dy(n_fl, nref_cf)
+    dx_fr, dy_fr = _dx_dy(n_fr, nref_cf)
+    dx_rl, dy_rl = _dx_dy(n_rl, nref_cr)
+    dx_rr, dy_rr = _dx_dy(n_rr, nref_cr)
+    return (dx_fl, dy_fl, dx_fr, dy_fr, dx_rl, dy_rl, dx_rr, dy_rr,
+            n_fl, n_fr, n_rl, n_rr)
+
+
+def axle_peaks(vehicle, tire, v, a_lon=0.0, rho=RHO_AIR_SEA_LEVEL, u_max=1.0,
+               cos_theta=1.0, kappa_v=0.0, sin_phi=0.0, curvature=0.0):
+    """Per-axle Pacejka peaks Dx, Dy (N) and normal loads (sum of corners)."""
+    (dx_fl, dy_fl, dx_fr, dy_fr, dx_rl, dy_rl, dx_rr, dy_rr,
+     n_fl, n_fr, n_rl, n_rr) = corner_peaks(
+        vehicle, tire, v, a_lon=a_lon, rho=rho, u_max=u_max,
+        cos_theta=cos_theta, kappa_v=kappa_v, sin_phi=sin_phi,
+        curvature=curvature,
+    )
+    return (dx_fl + dx_fr, dy_fl + dy_fr, dx_rl + dx_rr, dy_rl + dy_rr,
+            n_fl + n_fr, n_rl + n_rr)
 
 
 def axle_grip(vehicle, tire, v, a_lon=0.0, rho=RHO_AIR_SEA_LEVEL, u_max=1.0,
@@ -202,20 +317,27 @@ def _driven_fx_cap(vehicle, fx_f, fx_r, f_eng):
 
 def _leftover_axles(vehicle, tire, v, a_lon, curvature, rho, u_max,
                     cos_theta=1.0, kappa_v=0.0, sin_phi=0.0):
-    dx_f, dy_f, dx_r, dy_r, _nf, _nr = axle_peaks(
+    (dx_fl, dy_fl, dx_fr, dy_fr, dx_rl, dy_rl, dx_rr, dy_rr,
+     _nfl, _nfr, _nrl, _nrr) = corner_peaks(
         vehicle, tire, v, a_lon=a_lon, rho=rho, u_max=u_max,
         cos_theta=cos_theta, kappa_v=kappa_v, sin_phi=sin_phi,
         curvature=curvature,
     )
     f_lat = np.abs(vehicle.mass * v * v * curvature - vehicle.mass * G * sin_phi)
     fy_f, fy_r = lateral_axle_forces(vehicle, f_lat)
-    return combined_slip_fx(dx_f, fy_f, dy_f), combined_slip_fx(dx_r, fy_r, dy_r)
+    fy_fl, fy_fr = _split_lr(fy_f, dy_fl, dy_fr)
+    fy_rl, fy_rr = _split_lr(fy_r, dy_rl, dy_rr)
+    left_f = (combined_slip_fx(dx_fl, fy_fl, dy_fl)
+              + combined_slip_fx(dx_fr, fy_fr, dy_fr))
+    left_r = (combined_slip_fx(dx_rl, fy_rl, dy_rl)
+              + combined_slip_fx(dx_rr, fy_rr, dy_rr))
+    return left_f, left_r
 
 
 def _corner_speed_constant_mu(k, vehicle, tire, rho, u_max, cos_theta=1.0,
                              kappa_v=0.0):
     """Closed form when load sensitivity is off and there is no aero (linear in v^2)."""
-    mu = float(u_max) * tire.effective_mu()
+    mu = float(u_max) * tire.effective_mu() * _tire_peak_scale(tire)
     m = vehicle.mass
     aero_term = mu * 0.5 * rho * vehicle.downforce_coefficient * vehicle.frontal_area
     vert_term = mu * m * float(kappa_v)
@@ -235,8 +357,9 @@ def corner_speed_limit(curvature, vehicle, tire, rho=RHO_AIR_SEA_LEVEL,
     Maximum speed (m/s) at which the car can hold a corner of given curvature
     (1/m) at utilization u_max.
 
-    Flat: pure lateral, a_x = 0. Bicycle: the slower of the two axles to D_y.
-    With no aero, constant mu, and φ = 0 both axles saturate at v = sqrt(mu g r).
+    Flat: pure lateral, a_x = 0. Bicycle: the slower of the two axles to D_y
+    (each D_y is the sum of inner+outer). With no aero, constant mu, φ = 0,
+    and identity peak_scale both axles saturate at v = sqrt(mu g r).
 
     Grade (a_path = 0): F_x = drag + m g sin(θ) eats the ellipse, and load
     transfer uses a_lon = g sin(θ). N still includes mg cos(θ)cos(φ) + m v² κ_v
@@ -266,7 +389,8 @@ def corner_speed_limit(curvature, vehicle, tire, rho=RHO_AIR_SEA_LEVEL,
     def residual(vs):
         vs = max(vs, 0.0)
         v = np.sqrt(vs)
-        dx_f, dy_f, dx_r, dy_r, _nf, _nr = axle_peaks(
+        (dx_fl, dy_fl, dx_fr, dy_fr, dx_rl, dy_rl, dx_rr, dy_rr,
+         _nfl, _nfr, _nrl, _nrr) = corner_peaks(
             vehicle, tire, v, a_lon=a_lon, rho=rho, u_max=u_max,
             cos_theta=cos_theta, kappa_v=kappa_v, sin_phi=sin_phi,
             curvature=k_signed,
@@ -274,7 +398,7 @@ def corner_speed_limit(curvature, vehicle, tire, rho=RHO_AIR_SEA_LEVEL,
         f_lat = abs(m * vs * k_signed - m * G * sin_phi)
         fy_f, fy_r = lateral_axle_forces(vehicle, f_lat)
         if flat:
-            return max(fy_f - dy_f, fy_r - dy_r)
+            return max(fy_f - (dy_fl + dy_fr), fy_r - (dy_rl + dy_rr))
         f_drag = drag_force(vehicle, v, rho=rho)
         fx_need = f_drag + m * G * sin_theta
         if fx_need >= 0.0:
@@ -283,8 +407,14 @@ def corner_speed_limit(curvature, vehicle, tire, rho=RHO_AIR_SEA_LEVEL,
         elif -fx_need > float(vehicle.max_brake_force) + 1e-6:
             return 1.0
         fx_f, fx_r = split_longitudinal_force(vehicle, fx_need)
-        dy_f_left = combined_slip_fy(dy_f, fx_f, dx_f)
-        dy_r_left = combined_slip_fy(dy_r, fx_r, dx_r)
+        fx_fl, fx_fr = _split_lr(fx_f, dx_fl, dx_fr)
+        fx_rl, fx_rr = _split_lr(fx_r, dx_rl, dx_rr)
+        fy_fl, fy_fr = _split_lr(fy_f, dy_fl, dy_fr)
+        fy_rl, fy_rr = _split_lr(fy_r, dy_rl, dy_rr)
+        dy_f_left = (combined_slip_fy(dy_fl, fx_fl, dx_fl)
+                     + combined_slip_fy(dy_fr, fx_fr, dx_fr))
+        dy_r_left = (combined_slip_fy(dy_rl, fx_rl, dx_rl)
+                     + combined_slip_fy(dy_rr, fx_rr, dx_rr))
         return max(fy_f - dy_f_left, fy_r - dy_r_left)
 
     vs_hi = vehicle.top_speed ** 2

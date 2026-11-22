@@ -8,9 +8,10 @@ Lateral force is split by the static lever arms so yaw moment is zero:
     Fy_f = (b / L) * m * ay
     Fy_r = (a / L) * m * ay
 
-w is weight_dist_front. This is not a roll model: left/right load transfer
-is lumped into each axle. The first axle to hit D_y limits the turn
-(understeer if the front saturates first).
+w is weight_dist_front. Yaw split is still two-axle. Left/right load
+transfer lives in dynamics.corner_loads (inner/outer N, then D summed).
+The first axle to hit D_y limits the turn (understeer if the front
+saturates first).
 
 Steer and slip are reconstructed from Pacejka after the speed profile
 exists. They do not feed back into the QSS limits.

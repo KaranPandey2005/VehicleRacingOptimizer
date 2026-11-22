@@ -6,6 +6,7 @@
     "track_width": "m",
     "cg_height": "m",
     "weight_dist_front": "fraction of mass on front axle (0-1)",
+    "roll_stiffness_front": "fraction of total roll stiffness at front (0-1); default 0.5",
     "max_power": "W",
     "max_traction_force": "N",
     "drivetrain": "RWD | FWD | AWD",
@@ -24,7 +25,7 @@
     "downforce_coefficient": "C_L, positive downforce (dimensionless)",
     "center_of_pressure": "fraction of wheelbase from front axle (0-1)",
     "tire_mu": "dry peak lateral mu at N_ref (dimensionless)",
-    "pacejka": "axle-equivalent MF: Bx,Cx,Ex,By,Cy,Ey; mu_x peak long mu",
+    "pacejka": "MF: Bx,Cx,Ex,By,Cy,Ey; mu_x; optional camber_static_deg, camber_sensitivity, pressure_kpa, pressure_ref_kpa, pressure_sensitivity (omit = identity on D)",
     "thermal": "3-zone axle (surface/carcass/rim): mass_kg split by defaults, μ(T_surface), k_wear stint scale; temps °C",
     "top_speed": "m/s"
   },

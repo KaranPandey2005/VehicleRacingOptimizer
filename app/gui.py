@@ -15,17 +15,18 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+import numpy as np
 import matplotlib
 matplotlib.use("QtAgg")
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
-from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtCore import QThread, Qt, Signal, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFormLayout, QHBoxLayout, QLabel, QMainWindow,
-    QMessageBox, QPushButton, QSplitter, QTabWidget, QTextEdit, QVBoxLayout,
-    QWidget,
+    QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel,
+    QMainWindow, QMessageBox, QPushButton, QSplitter, QTabWidget, QTextEdit,
+    QVBoxLayout, QWidget,
 )
 
 from app.session import (
@@ -37,6 +38,174 @@ from src.visualization.track_plot import (
     list_corner_insets, plot_single_corner_inset, plot_speed_map,
     plot_telemetry, plot_track, telemetry_panel_count,
 )
+from src.visualization.lap_replay import (
+    draw_replay_static, draw_speedometer, interpolate_playback,
+    playback_clock, sector_layout, sector_times,
+)
+from app.hud import DriverHudDialog
+
+
+class LapReplayPanel(QWidget):
+    """Animated QSS playback: sector map, speedometer, sector and lap clocks."""
+
+    hudRequested = Signal()
+    stateChanged = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._track = None
+        self._result = None
+        self._sectors = []
+        self._sector_dt = []
+        self._lap = 0.0
+        self._vmax = 250.0
+        self._sim_t = 0.0
+        self._playing = False
+        self._car = None
+        self._ax_map = None
+        self._ax_speedo = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.fig = Figure(figsize=(7.5, 6.4))
+        self.canvas = FigureCanvas(self.fig)
+        layout.addWidget(self.canvas, 1)
+
+        self.hud = QLabel("Run a lap to replay it on the map.")
+        self.hud.setWordWrap(True)
+        self.hud.setStyleSheet("font-family: monospace; font-size: 13px;")
+        layout.addWidget(self.hud)
+
+        controls = QHBoxLayout()
+        self.play_btn = QPushButton("Play")
+        self.pause_btn = QPushButton("Pause")
+        self.restart_btn = QPushButton("Restart")
+        self.play_btn.setEnabled(False)
+        self.pause_btn.setEnabled(False)
+        self.restart_btn.setEnabled(False)
+        self.rate_box = QComboBox()
+        for rate, label in ((1, "1×"), (2, "2×"), (4, "4×"), (8, "8×"), (16, "16×")):
+            self.rate_box.addItem(label, rate)
+        self.rate_box.setCurrentIndex(2)
+        self.loop_box = QCheckBox("Loop")
+        self.loop_box.setChecked(True)
+        self.hud_btn = QPushButton("Open HUD")
+        self.hud_btn.setEnabled(False)
+        controls.addWidget(self.play_btn)
+        controls.addWidget(self.pause_btn)
+        controls.addWidget(self.restart_btn)
+        controls.addWidget(QLabel("Rate"))
+        controls.addWidget(self.rate_box)
+        controls.addWidget(self.loop_box)
+        controls.addWidget(self.hud_btn)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+
+        self.play_btn.clicked.connect(self.play)
+        self.pause_btn.clicked.connect(self.pause)
+        self.restart_btn.clicked.connect(self.restart)
+        self.hud_btn.clicked.connect(self.hudRequested.emit)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        self._placeholder()
+
+    def _placeholder(self):
+        self.fig.clear()
+        ax = self.fig.add_subplot(111)
+        ax.text(0.5, 0.5, "Run a lap, then press Play.\n"
+                "The dot follows QSS v(s) — slower in braking, faster on straights.",
+                ha="center", va="center")
+        ax.set_axis_off()
+        self.canvas.draw_idle()
+        if hasattr(self, "hud_btn"):
+            self.hud_btn.setEnabled(False)
+
+    def stop(self):
+        self._playing = False
+        self._timer.stop()
+
+    def set_result(self, track, result):
+        self.stop()
+        self._track = track
+        self._result = result
+        length = float(np.sum(result.profile["ds"]))
+        self._sectors = sector_layout(track, length=length)
+        self._sector_dt, self._lap = sector_times(result.profile, self._sectors)
+        self._sim_t = 0.0
+        self.fig.clear()
+        gs = self.fig.add_gridspec(1, 5)
+        self._ax_map = self.fig.add_subplot(gs[0, :4])
+        self._ax_speedo = self.fig.add_subplot(gs[0, 4])
+        self._vmax = max(draw_replay_static(track, result, self._ax_map, self._sectors), 80.0)
+        st = interpolate_playback(result.profile, 0.0)
+        self._car, = self._ax_map.plot(
+            [st["x"]], [st["y"]], "o", color="black",
+            markerfacecolor="yellow", markersize=12, zorder=6, label="car",
+        )
+        draw_speedometer(self._ax_speedo, st["v_kmh"], self._vmax)
+        self.fig.tight_layout()
+        self.canvas.draw_idle()
+        self.play_btn.setEnabled(True)
+        self.pause_btn.setEnabled(True)
+        self.restart_btn.setEnabled(True)
+        self.hud_btn.setEnabled(True)
+        self._render_hud(st)
+        self.stateChanged.emit(st)
+        self.play()
+
+    def play(self):
+        if self._result is None:
+            return
+        if self._sim_t >= self._lap - 1e-9 and not self.loop_box.isChecked():
+            self._sim_t = 0.0
+        self._playing = True
+        self._timer.start()
+
+    def pause(self):
+        self._playing = False
+        self._timer.stop()
+
+    def restart(self):
+        self._sim_t = 0.0
+        self._apply_state()
+        self.play()
+
+    def _tick(self):
+        if not self._playing or self._result is None:
+            return
+        rate = float(self.rate_box.currentData() or 4)
+        self._sim_t += 0.033 * rate
+        if self._sim_t >= self._lap:
+            if self.loop_box.isChecked():
+                self._sim_t = self._sim_t % self._lap
+            else:
+                self._sim_t = self._lap
+                self.pause()
+        self._apply_state()
+
+    def _apply_state(self):
+        st = interpolate_playback(self._result.profile, self._sim_t)
+        if self._car is not None:
+            self._car.set_data([st["x"]], [st["y"]])
+        if self._ax_speedo is not None:
+            draw_speedometer(self._ax_speedo, st["v_kmh"], self._vmax)
+        self.canvas.draw_idle()
+        self._render_hud(st)
+        self.stateChanged.emit(st)
+
+    def _render_hud(self, st):
+        shown, tq = playback_clock(self._sectors, self._sector_dt, st["t"], self._lap)
+        bits = []
+        for sec, val in zip(self._sectors, shown):
+            if val is None:
+                bits.append(f"{sec['name']}:  —.——")
+            else:
+                bits.append(f"{sec['name']}:  {val:6.2f} s")
+        bits.append(f"Lap:  {tq:7.2f} / {self._lap:.2f} s")
+        bits.append(f"{st['v_kmh']:5.0f} km/h")
+        self.hud.setText("   ·   ".join(bits))
 
 
 class SimWorker(QThread):
@@ -63,6 +232,8 @@ class MainWindow(QMainWindow):
         self._worker = None
         self._last_track = None
         self._last_result = None
+        self._ghost_result = None
+        self._hud = None
         self._corner_idx = []
         self._vehicles = vehicle_files()
 
@@ -118,8 +289,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.hint)
 
         corner_hint = QLabel(
-            "After a run, open the Corners tab and pick a Spa turn "
-            "(Eau Rouge, Pouhon, …) to zoom the line vs centerline."
+            "After a run, Lap replay plays the car at QSS speed with a "
+            "speedometer and sector times. Open HUD for a coach overlay "
+            "(line, estimated tires, Δ vs last lap). Corners zooms a Spa "
+            "turn (Eau Rouge, Pouhon, …) vs the centerline."
         )
         corner_hint.setWordWrap(True)
         layout.addWidget(corner_hint)
@@ -179,7 +352,11 @@ class MainWindow(QMainWindow):
         self.corner_prev.clicked.connect(lambda: self._nudge_corner(-1))
         self.corner_next.clicked.connect(lambda: self._nudge_corner(1))
 
+        self.replay = LapReplayPanel()
+        self.replay.hudRequested.connect(self._open_hud)
+        self.replay.stateChanged.connect(self._push_hud_state)
         tabs.addTab(self.speed_canvas, "Track / speed")
+        tabs.addTab(self.replay, "Lap replay")
         tabs.addTab(self.tel_canvas, "Telemetry")
         tabs.addTab(corner_page, "Corners")
         self.plot_tabs = tabs
@@ -212,6 +389,8 @@ class MainWindow(QMainWindow):
         ax.text(0.5, 0.5, "Run a lap to see telemetry", ha="center", va="center")
         ax.set_axis_off()
         self.tel_canvas.draw_idle()
+        self.replay.stop()
+        self.replay._placeholder()
         self._reset_corners_placeholder("Run a lap, then pick a corner here.")
 
     def _run(self):
@@ -220,6 +399,7 @@ class MainWindow(QMainWindow):
         spec = self._spec()
         self.run_btn.setEnabled(False)
         self.save_btn.setEnabled(False)
+        self.replay.stop()
         self.statusBar().showMessage("Running…")
         self._worker = SimWorker(spec)
         self._worker.succeeded.connect(self._on_success)
@@ -228,6 +408,11 @@ class MainWindow(QMainWindow):
         self._worker.start()
 
     def _on_success(self, track, result):
+        if (self._last_result is not None
+                and self._last_result.track_name == result.track_name):
+            self._ghost_result = self._last_result
+        elif self._last_result is not None:
+            self._ghost_result = None
         self._last_track = track
         self._last_result = result
         self.summary.setPlainText(result.summary())
@@ -238,7 +423,33 @@ class MainWindow(QMainWindow):
             f"  ·  saved run #{run_id}"
         )
         self._draw_result(track, result)
+        self.replay.set_result(track, result)
         self._load_corners(track, result)
+        if self._hud is not None and self._hud.isVisible():
+            self._hud.set_live(track, result, self._ghost_result)
+        self.plot_tabs.setCurrentIndex(1)
+
+    def _open_hud(self):
+        if self._last_result is None or self._last_track is None:
+            return
+        if self._hud is None:
+            self._hud = DriverHudDialog(self)
+            self._hud.useGhostClicked.connect(self._lock_ghost)
+        self._hud.set_live(self._last_track, self._last_result, self._ghost_result)
+        self._hud.show()
+        self._hud.raise_()
+        self._hud.activateWindow()
+
+    def _lock_ghost(self):
+        if self._last_result is None:
+            return
+        self._ghost_result = self._last_result
+        if self._hud is not None:
+            self._hud.set_ghost(self._ghost_result)
+
+    def _push_hud_state(self, st):
+        if self._hud is not None and self._hud.isVisible():
+            self._hud.update_state(st)
 
     def _on_fail(self, message: str):
         self.statusBar().showMessage("Run failed")
@@ -298,10 +509,10 @@ class MainWindow(QMainWindow):
         if has:
             self.corner_box.setCurrentIndex(0)
             self._draw_selected_corner()
-            self.plot_tabs.setTabText(2, f"Corners ({len(self._corner_idx)})")
+            self.plot_tabs.setTabText(3, f"Corners ({len(self._corner_idx)})")
         else:
             self._reset_corners_placeholder("No corners detected on this track.")
-            self.plot_tabs.setTabText(2, "Corners")
+            self.plot_tabs.setTabText(3, "Corners")
 
     def _nudge_corner(self, delta):
         n = self.corner_box.count()
@@ -345,6 +556,14 @@ class MainWindow(QMainWindow):
             self.inset_fig.savefig(inset_path, dpi=140)
             extra = f" and {inset_path}"
         self.statusBar().showMessage(f"Saved {speed_path} and {tel_path}{extra}")
+
+
+    def closeEvent(self, event):
+        self.replay.stop()
+        if self._hud is not None:
+            self._hud.close()
+            self._hud = None
+        super().closeEvent(event)
 
 
 def main():

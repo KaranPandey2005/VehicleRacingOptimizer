@@ -27,6 +27,8 @@ class Vehicle:
     track_width: float = 1.52        # m
     cg_height: float = 0.50          # m
     weight_dist_front: float = 0.53  # fraction of mass on front axle (0-1)
+    # Fraction of total roll stiffness at the front. 0.5 is even; not an F3 ARB.
+    roll_stiffness_front: float = 0.5
 
     # Powertrain
     max_power: float = 170_000.0     # W, also used as a hard power cap

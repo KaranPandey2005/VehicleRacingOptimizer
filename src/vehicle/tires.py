@@ -1,5 +1,5 @@
 """
-Tire model — Phase 10b: axle-equivalent Pacejka Magic Formula on a bicycle.
+Tire model — Phase 10b: Pacejka Magic Formula peaks on a bicycle.
 
 Pure slip (sine MF, Pacejka '94 teaching form):
 
@@ -8,9 +8,12 @@ Pure slip (sine MF, Pacejka '94 teaching form):
 x is slip ratio κ (longitudinal) or slip angle α in radians (lateral).
 D is the peak force at the current load; QSS uses D, not the B/C/E shape.
 
-    D_y(N) = μ_y(N) * N
-    D_x(N) = μ_x(N) * N
+    D_y(N) = μ_y(N) * N * peak_scale
+    D_x(N) = μ_x(N) * N * peak_scale
     μ(N)   = μ0 * grip_modifier * (N_ref / N)^lambda
+
+peak_scale is camber × inflation on D (defaults 1). Left/right transfer
+lives in dynamics.corner_loads, not here. This is not a 3D carcass mesh.
 
 Combined slip is an ellipse so Dx and Dy may differ:
 
@@ -19,7 +22,7 @@ Combined slip is an ellipse so Dx and Dy may differ:
 B, C, E reconstruct slip after the lap (telemetry). They do not change the
 QSS speed limit, which is peak-limited.
 
-Deferred: compound, camber, inflation, left/right transfer.
+Deferred: compound, fitted tire, 3D carcass, roll-camber gain.
 Temperature and wear live in thermal.py (Phase 10c), not in this MF.
 """
 
@@ -37,7 +40,11 @@ _DEFAULT_BY = 10.0
 _DEFAULT_CY = 1.30
 _DEFAULT_EY = -0.5
 
-_PACEJKA_KEYS = ("Bx", "Cx", "Ex", "By", "Cy", "Ey", "mu_x", "load_sensitivity")
+_PACEJKA_KEYS = (
+    "Bx", "Cx", "Ex", "By", "Cy", "Ey", "mu_x", "load_sensitivity",
+    "camber_static_deg", "camber_sensitivity",
+    "pressure_kpa", "pressure_ref_kpa", "pressure_sensitivity",
+)
 
 
 @dataclass
@@ -47,7 +54,7 @@ class TireModel:
     # Fraction of mu lost as load rises. 0 = constant mu (V1). ~0.1–0.2 is a
     # typical lumped passenger-car/slick placeholder, not a fitted tire.
     load_sensitivity: float = 0.15
-    # Pacejka shape (axle-equivalent). D comes from mu / mu_x at load.
+    # Pacejka shape (same MF on all four corners). D comes from mu / mu_x at load.
     Bx: float = _DEFAULT_BX
     Cx: float = _DEFAULT_CX
     Ex: float = _DEFAULT_EX
@@ -56,6 +63,12 @@ class TireModel:
     Ey: float = _DEFAULT_EY
     # Peak longitudinal mu at N_ref. None / omitted → same as lateral mu.
     mu_x: float = None
+    # Optional scale on D. Defaults are identity (Spa does not invent setup).
+    camber_static_deg: float = 0.0
+    camber_sensitivity: float = 0.0   # grip fraction lost per |γ| degree
+    pressure_kpa: float = None        # omitted → inflation scale is 1
+    pressure_ref_kpa: float = 140.0
+    pressure_sensitivity: float = 0.0  # D *= (p / p_ref)^k_p
 
     def effective_mu(self) -> float:
         """Peak lateral mu at the reference load (before load sensitivity)."""
@@ -75,6 +88,21 @@ class TireModel:
         n_ref = max(float(n_ref), 1.0)
         return self.effective_mu_x() * (n_ref / n) ** self.load_sensitivity
 
+    def peak_scale(self) -> float:
+        """Camber × inflation multiplier on D. Defaults are 1."""
+        k_g = max(float(self.camber_sensitivity), 0.0)
+        camber = float(np.clip(
+            1.0 - k_g * abs(float(self.camber_static_deg)), 0.0, 1.0,
+        ))
+        if self.pressure_kpa is None:
+            return camber
+        k_p = float(self.pressure_sensitivity)
+        if abs(k_p) < 1e-12:
+            return camber
+        p = max(float(self.pressure_kpa), 1.0)
+        p_ref = max(float(self.pressure_ref_kpa), 1.0)
+        return camber * (p / p_ref) ** k_p
+
     def max_force(self, normal_load: float, n_ref: float = None) -> float:
         """
         Peak lateral force D_y (N) at a given vertical load.
@@ -90,12 +118,13 @@ class TireModel:
 
     def _peak(self, normal_load, n_ref, mu0) -> float:
         n = max(float(normal_load), 0.0)
+        scale = self.peak_scale()
         if n_ref is None or abs(self.load_sensitivity) < 1e-12:
-            return mu0 * n
+            return mu0 * n * scale
         if n <= 0.0:
             return 0.0
         mu = mu0 * (max(float(n_ref), 1.0) / n) ** self.load_sensitivity
-        return mu * n
+        return mu * n * scale
 
     def fy_pure(self, alpha, normal_load, n_ref=None):
         """Lateral force (N) vs slip angle α (rad) at this load."""
