@@ -6,8 +6,8 @@ ambient temperature). Wet is a spatial μ(s,n) in wet_line.py — rubber
 corridor plus geometry puddles — not a rain-intensity model.
 
 Placeholders are physically motivated in *direction* only — not measured
-for a real tire or circuit. Tire temperature uses ambient_temp_c /
-track_temp_c in thermal.py (Phase 10c).
+for a real tire or circuit. Tire T0 is track_temp_c unless tire_start
+is "hot" (flying lap at T_opt).
 """
 
 from dataclasses import dataclass
@@ -40,9 +40,19 @@ class Weather:
     condition: Condition = Condition.DRY
     ambient_temp_c: float = 15.0
     track_temp_c: float = 30.0
+    # "track": start every tire zone at track_temp_c (default; pytest / CLI).
+    # "hot": flying-lap start at ThermalModel.t_opt_c. Not a μ retune.
+    tire_start: str = "track"
 
     def grip_modifier(self) -> float:
         return GRIP_MODIFIER[self.condition]
+
+    def start_temp_c(self, t_opt_c: float) -> float:
+        """Surface/carcass/rim T0 for the 3-zone model."""
+        kind = str(self.tire_start or "track").strip().lower()
+        if kind == "hot":
+            return float(t_opt_c)
+        return float(self.track_temp_c)
 
     def air_density(self) -> float:
         """

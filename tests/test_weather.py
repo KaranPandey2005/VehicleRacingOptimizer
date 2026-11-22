@@ -13,6 +13,12 @@ def default_track():
                                     track_width=12.0, ds=2.0)
 
 
+def test_default_tire_start_is_track_temperature():
+    w = Weather()
+    assert w.tire_start == "track"
+    assert w.start_temp_c(95.0) == 30.0
+
+
 def test_default_weather_matches_legacy_dry_run():
     track = default_track()
     vehicle = Vehicle()

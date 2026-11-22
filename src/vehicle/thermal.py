@@ -15,7 +15,8 @@ profile exists:
 Grip uses surface temperature. CasADi still scores one flying lap
 (two-pass QSS). A stint is Simulator(n_laps>1) on that frozen line.
 
-Coefficients are illustrative. Weather.track_temp_c starts all three zones.
+Coefficients are illustrative. Default T0 is Weather.track_temp_c
+(all three zones). Weather.tire_start="hot" starts them at t_opt_c.
 """
 
 from __future__ import annotations
@@ -112,10 +113,11 @@ class ThermalModel:
         return ts, tc, tr
 
     def integrate(self, ds, v, u_front, u_rear, n_front, n_rear,
-                  t_amb_c, t0_front_c, t0_rear_c, wraps=2):
+                  t_amb_c, t0_front_c, t0_rear_c, wraps=1):
         """
-        March 3-zone T along the closed lap. `wraps` extra loops start from
-        the previous finish so T(s) is closer to a periodic hot lap.
+        March 3-zone T along the closed lap. Default one wrap so T(s)
+        starts at T0 (out-lap vs flying T0). Extra wraps restart from the
+        previous finish; on Spa that can cool F3 below the μ window.
         Wear is the last loop only (one lap).
         t0_* may be a scalar (all zones) or (Ts, Tc, Tr).
         """
@@ -205,7 +207,7 @@ class ThermalModel:
 
 def qss_with_thermal(track, vehicle, tire, thermal, line, safety_factor, rho,
                      t_amb_c, t0_c, grip_s=None, wear=0.0,
-                     t0_front=None, t0_rear=None, wraps=2):
+                     t0_front=None, t0_rear=None, wraps=1):
     """
     Two-pass QSS: grip at the start state, then μ(T_surface(s)) from a
     3-zone heat march. Optional wear scales μ (stint). Stacked with wet grip_s.

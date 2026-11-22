@@ -8,11 +8,12 @@ car** you simulate, not just the track shape.
 > **Status:** Phases 1–8 plus Phase 10a–10c physics (torque/axle split,
 > Pacejka bicycle tires with 4-corner load transfer, 3-zone thermal/wear +
 > optional stint), centerline elevation z(s), optional bank φ(s) (default 0;
-> Spa has none), a spatial wet line μ(s,n), lap replay with sectors, and a
-> desktop driver HUD (Δ vs the previous sim lap on the same track).
+> Spa has none), a spatial wet line μ(s,n), lap replay with sectors, a
+> desktop driver HUD (Δ vs the previous sim lap on the same track), and
+> Phase 9 overlay (hot flying-lap T₀ + v(s) CSV / published-pole residual).
 > Nothing here is validated against a real vehicle or track unless explicitly
 > stated — treat all numbers as illustrative engineering-simulation output,
-> not ground truth.
+> not ground truth. Do not retune `tire_mu` to fake a pole time.
 
 ## What it does
 
@@ -38,15 +39,19 @@ car** you simulate, not just the track shape.
   plays a dot along the line at QSS \(v(s)\) (slows in braking, speeds up on
   straights) with a speedometer, sector times, and lap time. Spa uses
   FIA-style S1–S3 (Les Combes / Stavelot / finish); the rectangle and
-  chicane get four created sectors. **Open HUD** is a sim-coach popup
-  (mini line, estimated 4-corner loads, Δ vs the previous lap on this
-  track). It is not a live LiDAR gap, not TPMS, and not driving advice.
+  chicane get four created sectors. **Open HUD** is a sim-coach popup:
+  a **driver-forward** view of the racing line on the road ahead,
+  estimated 4-corner loads, and Δ vs the previous lap on this track.
+  It is not a 3D game, not a live LiDAR gap, not TPMS, and not driving
+  advice. GUI default is **hot tires** (T₀ = T_opt, flying lap). Uncheck
+  to start at 30 °C track temperature. **Overlay v(s) CSV** is Phase 9.
 - Every completed lap (including unvalidated / fallback runs) appends one row
   to `data/results/runs.db` (tracked in git).
 
-**Deferred:** a banked bowl / φ(n) (high-line), validation against real
-laps (Phase 9), and a **measured track** (LiDAR walls or a driven GPS path)
-fed into this same optimizer and HUD (Phase 11).
+**Deferred:** a banked bowl / φ(n) (high-line), a fitted combined-slip tire,
+measured Spa φ, and a **measured track** (LiDAR walls or a driven GPS path)
+fed into this same optimizer and HUD (Phase 11). Phase 9 is an overlay /
+residual report, not a claim that the sim matches pole.
 
 ## Quick start
 
@@ -54,7 +59,8 @@ fed into this same optimizer and HUD (Phase 11).
 cd VehicleRacingOptimizer
 pip install -r requirements.txt
 python3 -m app.main                 # CLI demo, writes plots to ./output/
-python3 -m app.gui                  # Phase 8 desktop GUI
+python3 -m app.gui                  # Phase 8 desktop GUI (hot tires default)
+python3 -m app.correlate            # Phase 9: F3 Spa centerline+shaped vs pole
 pytest                              # test suite
 ```
 
@@ -93,17 +99,21 @@ VehicleRacingOptimizer/
 │   ├── simulation/
 │   │   ├── simulator.py     # Simulator: ties track+vehicle+tire+mode together
 │   │   └── results.py       # append each completed lap to SQLite
-│   └── visualization/
-│       ├── track_plot.py    # matplotlib: track layout, speed map, telemetry
-│       ├── lap_replay.py    # sector splits + QSS playback interpolation
-│       └── driver_hud.py    # ghost Δt + 4-corner sample at centerline s
+│   ├── visualization/
+│   │   ├── track_plot.py    # matplotlib: track layout, speed map, telemetry
+│   │   ├── lap_replay.py    # sector splits + QSS playback interpolation
+│   │   └── driver_hud.py    # ghost Δt, 4-corner sample, driver-forward view
+│   └── validation/
+│       └── correlate.py     # Phase 9 overlay v(s); not a μ fit
 ├── data/
 │   ├── tracks/               # spa.csv today; reserved for lidar/GPS imports (Phase 11)
 │   ├── vehicles/              # subaru_brz.json, honda_fit.json, fia_f3.json
+│   ├── validation/            # optional logged v(s) CSV + published-pole scalar
 │   └── results/runs.db        # SQLite run log (one row per completed lap)
 ├── tests/                     # pytest suite (also runnable via tests/_run_all.py without pytest)
 └── app/
     ├── main.py                # CLI demo entry point
+    ├── correlate.py           # Phase 9 F3 Spa overlay vs pole / CSV
     ├── gui.py                 # Phase 8 PySide6 GUI
     ├── hud.py                 # always-on-top driver HUD dialog
     └── session.py             # shared car/track/run setup for CLI + GUI
@@ -224,7 +234,9 @@ worse. This is not a crash-probability model. Tire temperature is Phase 10c.
   intensity or standing-water CFD model. Air density still follows
   ambient temperature.
 - No vehicle has been validated against real-world data — vehicle JSON
-  files are clearly labeled "illustrative, unvalidated."
+  files are clearly labeled "illustrative, unvalidated." Phase 9 reports
+  Δ vs a published pole and RMSE vs a logged v(s) if you drop a CSV.
+  It does **not** retune `tire_mu` to chase 2:04.
 - The driver HUD is a **laptop sim coach**: Δ vs the previous completed
   run on the same track, estimated 4-corner loads, axle surface T. It is
   not in-car, not TPMS, not a LiDAR gap to the car ahead, and not driving
@@ -243,8 +255,8 @@ worse. This is not a crash-probability model. Tire temperature is Phase 10c.
 | 7 | Safety model + friction-circle / load-sensitive tires | ✅ Done |
 | 8 | PySide6 GUI | ✅ Done |
 | — | Lap replay (QSS v(s), sectors, speedometer) | ✅ Done |
-| — | Driver HUD (line, estimated tires, Δ vs last lap) | ✅ Done (sim; not in-car) |
-| 9 | Validation against real data / other simulators | Planned |
+| — | Driver HUD (forward line, estimated tires, Δ vs last lap) | ✅ Done (sim; not in-car) |
+| 9 | Overlay vs logged v(s) / published pole (not a μ fit) | Started |
 | 10a | Torque curve + F/R split / load transfer | ✅ Done |
 | 10b | Pacejka / bicycle tires | ✅ Done |
 | 10c | Lumped thermal / wear | ✅ Done |
@@ -255,6 +267,40 @@ worse. This is not a crash-probability model. Tire temperature is Phase 10c.
 | 11 | Measured track → this optimizer → HUD vs last lap | Future goal |
 
 Later physics: a banked bowl so `n(s)` can pick a high groove.
+
+### Phase 9: Overlay, not a μ fit
+
+Started. This is **not** “we hit 2:04.”
+
+The accuracy path is: correlate first, then add physics that a logged
+trace actually needs. Ranked leftovers still out of this slice: GPS /
+optimized line as the headline (hours on Spa), measured φ if a DEM
+exists, fitted combined-slip later.
+
+**What is in:**
+
+1. **Hot flying-lap T₀.** `Weather.tire_start="hot"` starts the 3-zone
+   heat march at `ThermalModel.t_opt_c`. CLI and pytest still default to
+   `track_temp_c` (30 °C) so existing numbers stay comparable. The GUI
+   checkbox **Hot tires** is on by default. Telemetry \(T(s)\) starts at
+   T₀ (one wrap). An extra hidden wrap used to cool F3 Spa onto
+   \(\mu_\text{floor}\) for both settings, so lap time did not move.
+2. **v(s) overlay.** Drop a CSV at `data/validation/` (`s_m,v_mps` or
+   `s_m,v_kmh`). `python3 -m app.correlate` runs F3 Spa Attack on
+   **centerline and shaped**, prints Δ vs the published 2025 pole
+   (2:04.253), and writes `output/f3_spa_correlation.png`. `--line shaped`
+   runs only the heuristic line. The GUI **Correlation** tab / **Overlay
+   v(s) CSV** overlays whatever line you just ran. RMSE is on lap
+   fraction so OSM length vs a 7 km GPS lap still overlays.
+3. **Published pole is a scalar only.** `data/validation/targets.json`
+   holds 124.253 s. There is no MoTeC file in this repo.
+
+**What is not:** retuning `fia_f3.json` `tire_mu` to close the gap.
+The OSM centerline plus an unvalidated JSON car is expected to miss
+pole. Shaped is a cheap geometric heuristic (often slower than
+centerline) — it is in the overlay so you can see that, not because it
+is the pole line. Optimized Spa is still the hours-long path
+(`--line optimized` if you mean it).
 
 ### Phase 11: Measured track → optimizer → HUD
 

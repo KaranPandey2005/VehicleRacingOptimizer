@@ -1,0 +1,26 @@
+# Validation traces (Phase 9)
+
+Drop a logged speed trace here. The sim **overlays** it; it does not fit `tire_mu`.
+
+## CSV format
+
+Header row, comma-separated:
+
+```
+s_m,v_mps
+```
+
+`s_m,v_kmh` or `distance_m,speed_kmh` also work. Compare on **lap fraction**, so OSM Spa vs a 7 km GPS lap still overlays.
+
+Example filename: `f3_spa_speed.csv`
+
+Then:
+
+```bash
+python3 -m app.correlate --csv data/validation/f3_spa_speed.csv
+python3 -m app.correlate --line shaped
+```
+
+Or in the GUI: **Overlay v(s) CSV**.
+
+`targets.json` holds the published F3 Spa pole (2:04.253) as a **scalar** target only.

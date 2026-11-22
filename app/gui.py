@@ -24,9 +24,9 @@ from matplotlib.figure import Figure
 
 from PySide6.QtCore import QThread, Qt, Signal, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel,
-    QMainWindow, QMessageBox, QPushButton, QSplitter, QTabWidget, QTextEdit,
-    QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QLabel, QMainWindow, QMessageBox, QPushButton, QSplitter, QTabWidget,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
 from app.session import (
@@ -41,6 +41,9 @@ from src.visualization.track_plot import (
 from src.visualization.lap_replay import (
     draw_replay_static, draw_speedometer, interpolate_playback,
     playback_clock, sector_layout, sector_times,
+)
+from src.validation.correlate import (
+    compare_speed, load_speed_csv, load_target, plot_speed_correlation,
 )
 from app.hud import DriverHudDialog
 
@@ -236,6 +239,7 @@ class MainWindow(QMainWindow):
         self._hud = None
         self._corner_idx = []
         self._vehicles = vehicle_files()
+        self._ref_trace = None
 
         root = QSplitter(Qt.Horizontal)
         self.setCentralWidget(root)
@@ -283,6 +287,14 @@ class MainWindow(QMainWindow):
         form.addRow("Weather", self.weather_box)
         layout.addLayout(form)
 
+        self.hot_tires = QCheckBox("Hot tires (flying lap, T₀ = T_opt)")
+        self.hot_tires.setChecked(True)
+        self.hot_tires.setToolTip(
+            "On: 3-zone tires start at T_opt (flying lap). Off: start at "
+            "track temperature (30 °C). Same car/track/line. Does not retune μ."
+        )
+        layout.addWidget(self.hot_tires)
+
         self.hint = QLabel("")
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color: #8a5a00;")
@@ -302,8 +314,11 @@ class MainWindow(QMainWindow):
         self.run_btn.setDefault(True)
         self.save_btn = QPushButton("Save plots")
         self.save_btn.setEnabled(False)
+        self.ref_btn = QPushButton("Overlay v(s) CSV")
+        self.ref_btn.setEnabled(False)
         btn_row.addWidget(self.run_btn)
         btn_row.addWidget(self.save_btn)
+        btn_row.addWidget(self.ref_btn)
         layout.addLayout(btn_row)
 
         self.summary = QTextEdit()
@@ -312,7 +327,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.summary, 1)
 
         note = QLabel(
-            "Illustrative sim — not validated against a real car or circuit."
+            "Illustrative sim — overlay a logged v(s) on Correlation; "
+            "do not treat a pole delta as a reason to retune μ."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #555; font-size: 11px;")
@@ -322,6 +338,7 @@ class MainWindow(QMainWindow):
         self.line_box.currentTextChanged.connect(self._on_selection_changed)
         self.run_btn.clicked.connect(self._run)
         self.save_btn.clicked.connect(self._save_plots)
+        self.ref_btn.clicked.connect(self._load_reference)
         return panel
 
     def _build_plots(self) -> QWidget:
@@ -355,10 +372,13 @@ class MainWindow(QMainWindow):
         self.replay = LapReplayPanel()
         self.replay.hudRequested.connect(self._open_hud)
         self.replay.stateChanged.connect(self._push_hud_state)
+        self.corr_fig = Figure(figsize=(7.5, 4.5))
+        self.corr_canvas = FigureCanvas(self.corr_fig)
         tabs.addTab(self.speed_canvas, "Track / speed")
         tabs.addTab(self.replay, "Lap replay")
         tabs.addTab(self.tel_canvas, "Telemetry")
         tabs.addTab(corner_page, "Corners")
+        tabs.addTab(self.corr_canvas, "Correlation")
         self.plot_tabs = tabs
         return tabs
 
@@ -369,6 +389,7 @@ class MainWindow(QMainWindow):
             mode=self.mode_box.currentText(),
             line_mode=self.line_box.currentText(),
             weather=self.weather_box.currentText(),
+            hot_tires=self.hot_tires.isChecked(),
         )
 
     def _on_selection_changed(self, *_args):
@@ -392,6 +413,7 @@ class MainWindow(QMainWindow):
         self.replay.stop()
         self.replay._placeholder()
         self._reset_corners_placeholder("Run a lap, then pick a corner here.")
+        self._draw_correlation()
 
     def _run(self):
         if self._worker is not None and self._worker.isRunning():
@@ -399,6 +421,7 @@ class MainWindow(QMainWindow):
         spec = self._spec()
         self.run_btn.setEnabled(False)
         self.save_btn.setEnabled(False)
+        self.ref_btn.setEnabled(False)
         self.replay.stop()
         self.statusBar().showMessage("Running…")
         self._worker = SimWorker(spec)
@@ -417,6 +440,7 @@ class MainWindow(QMainWindow):
         self._last_result = result
         self.summary.setPlainText(result.summary())
         self.save_btn.setEnabled(True)
+        self.ref_btn.setEnabled(True)
         run_id = save_run(result)
         self.statusBar().showMessage(
             f"{result.lap_time:.2f} s  ·  {result.mode}  ·  {result.line_mode}  ·  {result.weather}"
@@ -467,6 +491,7 @@ class MainWindow(QMainWindow):
         self.tel_fig.subplots(n_ax, 1, sharex=True)
         plot_telemetry(result, fig=self.tel_fig)
         self.tel_canvas.draw_idle()
+        self._draw_correlation()
 
     def _line_dict(self, result):
         name = result.vehicle_name.split("(")[0].strip()
@@ -537,6 +562,69 @@ class MainWindow(QMainWindow):
         self.inset_fig.tight_layout()
         self.inset_canvas.draw_idle()
 
+    def _load_reference(self):
+        path, _ok = QFileDialog.getOpenFileName(
+            self,
+            "Logged speed CSV (s_m, v_mps or v_kmh)",
+            os.path.join(os.path.dirname(__file__), "..", "data", "validation"),
+            "CSV (*.csv);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            self._ref_trace = load_speed_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Could not load CSV", str(exc))
+            return
+        self._draw_correlation()
+        self.plot_tabs.setCurrentIndex(self.plot_tabs.indexOf(self.corr_canvas))
+        if self._last_result is None:
+            return
+        stats = compare_speed(
+            self._last_result.profile["s"],
+            self._last_result.profile["v"],
+            self._ref_trace["s"],
+            self._ref_trace["v"],
+        )
+        self.statusBar().showMessage(
+            f"Overlay RMSE {stats['rmse_mps'] * 3.6:.1f} km/h  "
+            f"(max |Δv| {stats['max_abs_mps'] * 3.6:.1f} km/h) — not a μ fit"
+        )
+
+    def _draw_correlation(self):
+        self.corr_fig.clear()
+        ax = self.corr_fig.add_subplot(111)
+        if self._last_result is None:
+            ax.text(
+                0.5, 0.5,
+                "Run a lap, then Overlay v(s) CSV.\n"
+                "This tab is an overlay, not a μ fit.",
+                ha="center", va="center",
+            )
+            ax.set_axis_off()
+        else:
+            result = self._last_result
+            stats = None
+            if self._ref_trace is not None:
+                stats = compare_speed(
+                    result.profile["s"], result.profile["v"],
+                    self._ref_trace["s"], self._ref_trace["v"],
+                )
+            title = "Sim v(s) vs lap fraction — overlay, not a μ fit"
+            note = f"sim {result.lap_time:.2f} s"
+            if "spa" in result.track_name.lower() and "f3" in result.vehicle_name.lower():
+                pole = load_target("spa_f3_pole")
+                delta = result.lap_time - float(pole["lap_time_s"])
+                note += f"  vs pole {pole['lap_time_label']} ({delta:+.1f} s)"
+            if stats is not None:
+                note += f"   RMSE {stats['rmse_mps'] * 3.6:.1f} km/h"
+            plot_speed_correlation(
+                result.profile["s"], result.profile["v"],
+                ref=self._ref_trace, ax=ax, title=title, note=note,
+            )
+        self.corr_fig.tight_layout()
+        self.corr_canvas.draw_idle()
+
     def _save_plots(self):
         if self._last_result is None or self._last_track is None:
             return
@@ -555,6 +643,9 @@ class MainWindow(QMainWindow):
             inset_path = os.path.join(OUTPUT_DIR, f"{slug}_corner.png")
             self.inset_fig.savefig(inset_path, dpi=140)
             extra = f" and {inset_path}"
+        corr_path = os.path.join(OUTPUT_DIR, f"{slug}_correlation.png")
+        self.corr_fig.savefig(corr_path, dpi=140)
+        extra = f"{extra} and {corr_path}"
         self.statusBar().showMessage(f"Saved {speed_path} and {tel_path}{extra}")
 
 

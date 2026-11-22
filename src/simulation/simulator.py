@@ -80,6 +80,8 @@ class SimulationResult:
             f"r {t['peak_slip_rear_deg']:4.1f}°\n"
             f"Peak tire T:     f {t.get('peak_t_front_c', 0.0):5.1f}°C / "
             f"r {t.get('peak_t_rear_c', 0.0):5.1f}°C\n"
+            f"Tire T0:         {t.get('t0_c', 0.0):5.1f}°C"
+            f"  ({t.get('tire_start', 'track')})\n"
             f"Wear index:      {t.get('wear_index', 0.0):6.4f}\n"
             f"Wall risk:       {t['wall_risk']:5.3f}   tire stress: {t['tire_stress']:5.3f}\n"
         )
@@ -119,6 +121,8 @@ class Simulator:
         rho = self.weather.air_density()
         mode_cfg = DRIVING_MODES[self.mode]
         grip_s = grip_along_line(self.track, self.weather)
+        t_amb = float(self.weather.ambient_temp_c)
+        t0 = self.weather.start_temp_c(self.thermal.t_opt_c)
         if self.line_mode == "shaped":
             line = shaped_racing_line(self.track, self.vehicle)
         elif self.line_mode == "optimized":
@@ -129,14 +133,12 @@ class Simulator:
                 rho=rho,
                 driving_mode=mode_cfg,
                 thermal=self.thermal,
-                t_amb_c=float(self.weather.ambient_temp_c),
-                t0_c=float(self.weather.track_temp_c),
+                t_amb_c=t_amb,
+                t0_c=t0,
                 grip_s=grip_s,
             )
         else:
             line = geometric_racing_line(self.track)
-        t_amb = float(self.weather.ambient_temp_c)
-        t0 = float(self.weather.track_temp_c)
         wear = 0.0
         zone_f = zone_r = None
         lap_times = []
@@ -144,11 +146,12 @@ class Simulator:
         thermal = None
         metrics = None
         for k in range(self.n_laps):
-            wraps = 2 if k == 0 else 1
+            # One wrap: T(s) starts at T0. A hidden extra wrap cooled F3 Spa
+            # onto μ_floor for both hot and 30 °C, so lap time did not move.
             profile, thermal = qss_with_thermal(
                 self.track, self.vehicle, tire, self.thermal, line,
                 mode_cfg.u_max, rho, t_amb, t0, grip_s=grip_s,
-                wear=wear, t0_front=zone_f, t0_rear=zone_r, wraps=wraps,
+                wear=wear, t0_front=zone_f, t0_rear=zone_r, wraps=1,
             )
             lap_times.append(compute_lap_time(profile))
             wear += float(thermal["wear_index"])
@@ -201,6 +204,8 @@ class Simulator:
             "peak_t_rear_rim_c": thermal.get("peak_t_rear_rim_c", 0.0),
             "n_laps": self.n_laps,
             "lap_times": list(lap_times),
+            "t0_c": t0,
+            "tire_start": str(self.weather.tire_start),
         })
         objective = objective_cost(lap_time, metrics, mode_cfg)
         return SimulationResult(

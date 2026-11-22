@@ -5,7 +5,8 @@ from src.track.track import Track
 from src.vehicle.vehicle import Vehicle
 from src.simulation.simulator import Simulator
 from src.visualization.driver_hud import (
-    format_delta, ghost_delta, sample_at_s, time_at_s,
+    driver_view_frame, format_delta, ghost_delta, project_from_car,
+    sample_at_s, time_at_s,
 )
 
 
@@ -59,3 +60,36 @@ def test_different_track_name_has_no_delta():
     assert ghost_delta(result, None, s_mid) is None
     assert format_delta(None) == "—"
     assert format_delta(0.231).startswith("+")
+
+
+def test_project_from_car_sees_ahead_not_behind():
+    # Heading +x. A point 30 m ahead is on-screen; 10 m behind is not.
+    u, v = project_from_car(
+        [30.0, -10.0], [0.0, 0.0], [0.0, 0.0],
+        0.0, 0.0, 0.0, heading=0.0,
+    )
+    assert np.isfinite(u[0]) and np.isfinite(v[0])
+    assert v[0] < 0.0
+    assert not np.isfinite(u[1])
+
+
+def test_driver_right_is_positive_screen_u():
+    # Heading +x; world −y is the driver's right and must land on +u.
+    u, _v = project_from_car([30.0], [-5.0], [0.0], 0.0, 0.0, 0.0, heading=0.0)
+    assert np.isfinite(u[0])
+    assert u[0] > 0.0
+
+
+def test_driver_view_has_a_finite_line_ahead():
+    result = _lap()
+    track = default_track()
+    x0 = float(result.profile["x"][0])
+    y0 = float(result.profile["y"][0])
+    s0 = float(result.profile["s"][0])
+    heading = float(np.arctan2(
+        result.profile["y"][1] - y0, result.profile["x"][1] - x0,
+    ))
+    frame = driver_view_frame(track, result.profile, x0, y0, heading, s0)
+    assert np.isfinite(frame["line_u"]).sum() > 10
+    assert np.isfinite(frame["left_u"]).sum() > 10
+    assert np.nanmin(frame["line_v"]) < 0.0

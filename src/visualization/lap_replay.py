@@ -100,6 +100,9 @@ def interpolate_playback(profile, t_query):
     v = np.asarray(profile["v"], dtype=float)
     t, lap = node_times(profile)
     tq = float(np.clip(t_query, 0.0, lap))
+    dx = np.roll(x, -1) - x
+    dy = np.roll(y, -1) - y
+    heading = np.unwrap(np.arctan2(dy, dx))
     return {
         "t": tq,
         "lap_time": lap,
@@ -108,6 +111,7 @@ def interpolate_playback(profile, t_query):
         "y": float(np.interp(tq, t, y)),
         "v": float(np.interp(tq, t, v)),
         "v_kmh": float(np.interp(tq, t, v) * 3.6),
+        "heading": float(np.interp(tq, t, heading)),
     }
 
 

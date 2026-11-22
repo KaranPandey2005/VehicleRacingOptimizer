@@ -19,7 +19,10 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
-from src.visualization.driver_hud import format_delta, ghost_delta, sample_at_s
+from src.visualization.driver_hud import (
+    driver_view_frame, format_delta, ghost_delta, sample_at_s,
+)
+from src.visualization.lap_replay import interpolate_playback
 
 
 def _u_color(u):
@@ -100,8 +103,11 @@ class DriverHudDialog(QDialog):
         self._track = None
         self._result = None
         self._ghost = None
-        self._car = None
         self._ax = None
+        self._line_art = None
+        self._left_art = None
+        self._right_art = None
+        self._fill = None
 
         self.setStyleSheet(
             "QDialog { background: #111; color: #eee; }"
@@ -138,8 +144,8 @@ class DriverHudDialog(QDialog):
         layout.addWidget(self.tires, 1)
 
         note = QLabel(
-            "Ghost is the previous lap on this track (or Use this lap as ghost). "
-            "Not a LiDAR gap, not live tire sensors, not driving advice."
+            "Forward view of the optimized line (not a 3D game, not in-car). "
+            "Ghost is the previous lap on this track. Not TPMS, not driving advice."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #888; font-size: 11px;")
@@ -155,8 +161,10 @@ class DriverHudDialog(QDialog):
         self._track = track
         self._result = result
         self._ghost = ghost
-        self._draw_line()
+        self._draw_view()
         self.ghost_btn.setEnabled(result is not None)
+        if result is not None:
+            self.update_state(interpolate_playback(result.profile, 0.0))
 
     def set_ghost(self, ghost):
         self._ghost = ghost
@@ -167,9 +175,7 @@ class DriverHudDialog(QDialog):
     def update_state(self, st):
         if self._result is None or st is None:
             return
-        if self._car is not None:
-            self._car.set_data([st["x"]], [st["y"]])
-            self.canvas.draw_idle()
+        self._update_view(st)
         self.speed_lbl.setText(f"{st['v_kmh']:.0f} km/h")
         samp = sample_at_s(self._result, st["s"])
         self.tires.set_sample(samp)
@@ -200,34 +206,50 @@ class DriverHudDialog(QDialog):
                 f"Lap  {live_lap:.2f} s   vs ghost  {float(self._ghost.lap_time):.2f} s"
             )
 
-    def _draw_line(self):
+    def _draw_view(self):
         self.fig.clear()
         ax = self.fig.add_subplot(111, facecolor="#111")
+        ax.axhspan(0.0, 0.55, color="#1c2a38", zorder=0)
+        ax.axhspan(-1.25, 0.0, color="#2c2c28", zorder=0)
+        ax.axhline(0.0, color="#8aa0b4", linewidth=0.8, zorder=1)
         self._ax = ax
-        self._car = None
-        if self._track is None or self._result is None:
-            ax.set_axis_off()
-            self.canvas.draw_idle()
-            return
-        track = self._track
-        prof = self._result.profile
-        ax.plot(track.left_x, track.left_y, color="#666", linewidth=0.8)
-        ax.plot(track.right_x, track.right_y, color="#666", linewidth=0.8)
-        ax.plot(prof["x"], prof["y"], color="#f0c040", linewidth=2.0, solid_capstyle="round")
-        x0, y0 = float(prof["x"][0]), float(prof["y"][0])
-        self._car, = ax.plot(
-            [x0], [y0], "o", color="black", markerfacecolor="yellow",
-            markersize=9, zorder=6,
+        self._fill = None
+        (self._left_art,) = ax.plot([], [], color="#e8e8e8", linewidth=1.5, zorder=3)
+        (self._right_art,) = ax.plot([], [], color="#e8e8e8", linewidth=1.5, zorder=3)
+        (self._line_art,) = ax.plot(
+            [], [], color="#f0c040", linewidth=2.8, zorder=4, solid_capstyle="round",
         )
+        ax.set_xlim(-1.55, 1.55)
+        ax.set_ylim(-1.2, 0.5)
         ax.set_aspect("equal", adjustable="box")
-        pad = 15.0
-        ax.set_xlim(float(track.x.min()) - pad, float(track.x.max()) + pad)
-        ax.set_ylim(float(track.y.min()) - pad, float(track.y.max()) + pad)
-        ax.tick_params(colors="#555")
-        for spine in ax.spines.values():
-            spine.set_color("#333")
-        ax.set_title("Racing line", color="#ccc", fontsize=9)
         ax.set_xticks([])
         ax.set_yticks([])
+        ax.set_title("Driver view  ·  line on the road ahead", color="#ccc", fontsize=9)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
         self.fig.tight_layout()
+        self.canvas.draw_idle()
+
+    def _update_view(self, st):
+        if self._track is None or self._result is None or self._line_art is None:
+            return
+        frame = driver_view_frame(
+            self._track, self._result.profile,
+            st["x"], st["y"], st.get("heading", 0.0), st["s"],
+        )
+        self._line_art.set_data(frame["line_u"], frame["line_v"])
+        self._left_art.set_data(frame["left_u"], frame["left_v"])
+        self._right_art.set_data(frame["right_u"], frame["right_v"])
+        lu, lv = frame["left_u"], frame["left_v"]
+        ru, rv = frame["right_u"], frame["right_v"]
+        uu = np.concatenate([lu, ru[::-1]]) if lu.size and ru.size else np.array([])
+        vv = np.concatenate([lv, rv[::-1]]) if lv.size and rv.size else np.array([])
+        ok = np.isfinite(uu) & np.isfinite(vv)
+        if self._fill is not None:
+            self._fill.remove()
+            self._fill = None
+        if np.count_nonzero(ok) >= 3:
+            self._fill = self._ax.fill(
+                uu[ok], vv[ok], color="#4a4a40", zorder=2, linewidth=0,
+            )[0]
         self.canvas.draw_idle()

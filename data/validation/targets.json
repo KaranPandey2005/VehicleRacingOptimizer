@@ -1,0 +1,10 @@
+{
+  "spa_f3_pole": {
+    "track": "Circuit de Spa-Francorchamps",
+    "vehicle": "FIA F3",
+    "event": "2025 FIA Formula 3 Spa pole (Benavides)",
+    "lap_time_s": 124.253,
+    "lap_time_label": "2:04.253",
+    "note": "Published race-weekend pole, not a MoTeC v(s). Overlay a CSV for a speed residual. Do not retune tire_mu to match this number."
+  }
+}

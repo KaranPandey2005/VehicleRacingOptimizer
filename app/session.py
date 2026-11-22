@@ -65,13 +65,17 @@ class SessionSpec:
     mode: str = "attack"
     line_mode: str = "centerline"
     weather: str = "dry"
+    hot_tires: bool = False
 
 
 def run_session(spec: SessionSpec):
     track = get_track(spec.track_key)
     vehicle = Vehicle.from_json(spec.vehicle_path)
     tire = TireModel.from_vehicle(vehicle)
-    weather = Weather(condition=Condition(spec.weather))
+    weather = Weather(
+        condition=Condition(spec.weather),
+        tire_start="hot" if spec.hot_tires else "track",
+    )
     result = Simulator(
         track, vehicle, tire,
         mode=spec.mode,
