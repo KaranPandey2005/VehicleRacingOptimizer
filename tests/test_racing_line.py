@@ -1,3 +1,4 @@
+import os
 import numpy as np
 from src.track.track import Track
 from src.vehicle.vehicle import Vehicle
@@ -5,6 +6,7 @@ from src.vehicle.tires import TireModel
 from src.simulation.simulator import Simulator
 from src.optimization.racing_line import (
     geometric_racing_line, shaped_racing_line, apex_bias_m,
+    save_offset_csv, load_offset_csv,
 )
 
 
@@ -23,6 +25,20 @@ def test_unknown_line_mode_raises():
     import pytest
     with pytest.raises(ValueError):
         Simulator(default_track(), Vehicle(), line_mode="magic")
+
+
+def test_offset_csv_roundtrips_on_the_rectangle():
+    import tempfile
+    track = default_track()
+    src = shaped_racing_line(track, Vehicle())
+    fd, path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    try:
+        save_offset_csv(path, src)
+        loaded = load_offset_csv(track, path)
+        assert np.allclose(loaded["offset"], src["offset"], atol=0.05)
+    finally:
+        os.remove(path)
 
 
 def test_shaped_line_stays_inside_track_boundaries():

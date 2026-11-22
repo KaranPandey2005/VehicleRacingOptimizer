@@ -12,6 +12,19 @@ def make_vehicle_no_aero(**overrides):
     return Vehicle(**defaults)
 
 
+def test_array_corner_speed_matches_scalar_calls():
+    vehicle = make_vehicle_no_aero(downforce_coefficient=1.5)
+    tire = TireModel(mu=1.2, load_sensitivity=0.1)
+    k = np.array([0.0, 1.0 / 50.0, 1.0 / 80.0, -1.0 / 40.0])
+    st = np.array([0.0, 0.02, -0.01, 0.0])
+    batch = corner_speed_limit(k, vehicle, tire, sin_theta=st)
+    one = np.array([
+        corner_speed_limit(float(ki), vehicle, tire, sin_theta=float(si))
+        for ki, si in zip(k, st)
+    ])
+    assert np.allclose(batch, one, rtol=1e-5, atol=1e-5)
+
+
 def test_corner_speed_limit_matches_classic_formula_with_no_aero():
     # With zero downforce, v_max should reduce exactly to sqrt(mu*g*r)
     vehicle = make_vehicle_no_aero()

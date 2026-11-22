@@ -1,15 +1,13 @@
 """
 Phase 9 overlay: compare sim v(s) to a published pole (and optional logged CSV).
 
-Correlate does **not** retune tire_mu. It runs the same Simulator as the GUI,
-then reports Δ vs 2:04.253 and RMSE vs a CSV if you drop one.
-
-Default lines are centerline **and** shaped (both cheap). Optimized Spa is
-hours — pass `--line optimized` only if you mean it.
+Correlate does **not** retune tire_mu. Default is OSM centerline **and** the
+Phase 5 racing line (greedy out-in-out). A stored n(s) at
+data/validation/spa_f3_offset.csv skips the greedy rebuild (one QSS).
 
     python3 -m app.correlate
-    python3 -m app.correlate --line shaped
-    python3 -m app.correlate --line centerline shaped
+    python3 -m app.correlate --line optimized
+    python3 -m app.correlate --rebuild-line   # ignore the stored offset
     python3 -m app.correlate --csv data/validation/f3_spa_speed.csv
     python3 -m app.correlate --track-temp   # T0 = 30 °C instead of T_opt
 """
@@ -27,6 +25,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from app.session import slow_run_warning
+from src.optimization.racing_line import save_offset_csv
+from src.optimization.safety import DRIVING_MODES
+from src.optimization.trajectory import optimized_racing_line
 from src.simulation.results import save_run
 from src.simulation.simulator import Simulator
 from src.track.track import Track
@@ -38,15 +39,18 @@ from src.validation.correlate import (
     plot_speed_correlation,
 )
 from src.vehicle.tires import TireModel
+from src.vehicle.thermal import ThermalModel
 from src.vehicle.vehicle import Vehicle
 from src.weather.weather import Weather, Condition
+from src.weather.wet_line import grip_along_line
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 OUTPUT_DIR = os.path.join(ROOT, "output")
 VEHICLE_PATH = os.path.join(ROOT, "data", "vehicles", "fia_f3.json")
 
 LINE_MODES = ("centerline", "shaped", "optimized")
-DEFAULT_LINES = ("centerline", "shaped")
+DEFAULT_LINES = ("centerline", "optimized")
+OFFSET_PATH = os.path.join(ROOT, "data", "validation", "spa_f3_offset.csv")
 LINE_COLORS = {
     "centerline": "tab:blue",
     "shaped": "tab:orange",
@@ -55,7 +59,7 @@ LINE_COLORS = {
 
 
 def resolve_line_modes(lines) -> list:
-    """Normalize `--line` values. Empty/None → centerline + shaped."""
+    """Normalize `--line` values. Empty/None → centerline + optimized."""
     if not lines:
         return list(DEFAULT_LINES)
     out = []
@@ -73,7 +77,7 @@ def resolve_line_modes(lines) -> list:
     return out or list(DEFAULT_LINES)
 
 
-def _run(hot: bool, line_mode: str):
+def _run(hot: bool, line_mode: str, rebuild_line: bool = False):
     track = Track.spa_francorchamps()
     vehicle = Vehicle.from_json(VEHICLE_PATH)
     tire = TireModel.from_vehicle(vehicle)
@@ -81,12 +85,43 @@ def _run(hot: bool, line_mode: str):
         condition=Condition.DRY,
         tire_start="hot" if hot else "track",
     )
+    injected = None
+    path = None
+    mode_name = line_mode
+    if line_mode == "optimized":
+        if os.path.isfile(OFFSET_PATH) and not rebuild_line:
+            print(f"Using stored racing line {OFFSET_PATH}")
+            path = OFFSET_PATH
+            mode_name = "stored"
+        else:
+            print("Building F3 Spa racing line (greedy thermal QSS; CasADi skipped when n_z>12)...")
+            mode_cfg = DRIVING_MODES["attack"]
+            thermal = ThermalModel.from_vehicle(vehicle)
+            t0 = weather.start_temp_c(thermal.t_opt_c)
+            injected = optimized_racing_line(
+                track, vehicle, tire,
+                safety_factor=mode_cfg.u_max,
+                edge_margin=mode_cfg.edge_margin,
+                rho=weather.air_density(),
+                driving_mode=mode_cfg,
+                thermal=thermal,
+                t_amb_c=float(weather.ambient_temp_c),
+                t0_c=t0,
+                grip_s=grip_along_line(track, weather),
+                verbose=True,
+            )
+            save_offset_csv(OFFSET_PATH, injected)
+            print(f"Wrote {OFFSET_PATH}")
     result = Simulator(
         track, vehicle, tire,
         mode="attack",
-        line_mode=line_mode,
+        line_mode=mode_name,
         weather=weather,
+        line=injected,
+        line_path=path,
     ).run()
+    if line_mode == "optimized":
+        result.line_mode = "optimized"
     save_run(result)
     return result
 
@@ -110,7 +145,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Overlay F3 Spa v(s) on a logged trace / published pole. "
-            "Default: centerline and shaped. Not a μ fit."
+            "Default: centerline and optimized. Not a μ fit."
         ),
     )
     parser.add_argument(
@@ -118,7 +153,12 @@ def main(argv=None) -> int:
         nargs="+",
         default=list(DEFAULT_LINES),
         metavar="MODE",
-        help="Racing line(s): centerline, shaped, optimized. Default: centerline shaped.",
+        help="Racing line(s): centerline, shaped, optimized. Default: centerline optimized.",
+    )
+    parser.add_argument(
+        "--rebuild-line",
+        action="store_true",
+        help="Ignore data/validation/spa_f3_offset.csv and re-run greedy.",
     )
     parser.add_argument(
         "--csv",
@@ -144,7 +184,7 @@ def main(argv=None) -> int:
 
     results = []
     for line in lines:
-        results.append(_run(hot=hot, line_mode=line))
+        results.append(_run(hot=hot, line_mode=line, rebuild_line=args.rebuild_line))
 
     print("This is an overlay/report. Do not retune tire_mu to close the gap.")
     print(target["note"])

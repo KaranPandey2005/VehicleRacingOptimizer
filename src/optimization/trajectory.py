@@ -271,10 +271,15 @@ def _greedy_corners_qss(track, vehicle, tire, safety_factor, n_max, edge_margin,
         idx = int(np.argmin(np.abs(track.s - c["s"])))
         strength.append(abs(float(track.curvature[idx])))
     order = np.argsort(strength)[::-1]
-    grid = n_max * np.array([0.0, 0.40, 0.75, 1.00])
+    # Spa has ~27 corners; 4×4 trials × thermal QSS is hours. Keep the
+    # fine grid on small tracks; on a real circuit try only 0 / full width.
+    if len(corners) > 12:
+        grid = n_max * np.array([0.0, 1.00])
+    else:
+        grid = n_max * np.array([0.0, 0.40, 0.75, 1.00])
     if verbose:
         print(f"Phase 5: greedy QSS over {len(corners)} corners "
-              f"({len(grid) ** 2} trials each).")
+              f"({len(grid) ** 2} trials each).", flush=True)
     for i in order:
         pair = (float(z[2 * i]), float(z[2 * i + 1]))
         local = best_cost
@@ -293,7 +298,8 @@ def _greedy_corners_qss(track, vehicle, tire, safety_factor, n_max, edge_margin,
         z[2 * i], z[2 * i + 1] = pair
         if verbose and local < best_cost - 1e-4:
             print(f"  s={corners[i]['s']:.0f} m  n_out={pair[0]:.2f}  "
-                  f"n_in={pair[1]:.2f}  J {best_cost:.2f} -> {local:.2f}")
+                  f"n_in={pair[1]:.2f}  J {best_cost:.2f} -> {local:.2f}",
+                  flush=True)
         best_cost = local
     return z
 
@@ -336,7 +342,8 @@ def optimized_racing_line(track, vehicle, tire, safety_factor=1.0,
         if z_arr is not None and float(np.ptp(np.asarray(z_arr, dtype=float))) > 0.25:
             z_note = ", with elevation"
         print(f"Phase 5: optimizing {len(corners)} corners "
-              f"({n_z} decision variables), thermally consistent QSS{z_note}.")
+              f"({n_z} decision variables), thermally consistent QSS{z_note}.",
+              flush=True)
 
     try:
         z = _greedy_corners_qss(
@@ -350,7 +357,9 @@ def optimized_racing_line(track, vehicle, tire, safety_factor=1.0,
             apex_shift, rho=rho, driving_mode=driving_mode,
             thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
         )
-        if casadi_available():
+        # IPOPT finite-diff on 54 Spa variables is another ~200 thermal QSS
+        # evals. Polish only when the track is small (rectangle / chicane).
+        if casadi_available() and n_z <= 12:
             z_p = _solve_qss(
                 track, vehicle, tire, safety_factor, n_max, edge_margin,
                 corners, apex_shift, z, verbose=verbose, rho=rho,

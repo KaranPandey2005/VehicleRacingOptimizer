@@ -47,6 +47,7 @@ an offset n(s) that can widen corners; the speed along that path is still
 this forward-backward pass.
 """
 
+import os
 import numpy as np
 from src.physics.dynamics import (
     G, corner_speed_limit, max_traction_accel, max_braking_decel,
@@ -229,6 +230,36 @@ def shaped_racing_line(track, vehicle=None, n_out_frac=0.70, n_in_frac=0.75,
     return line_from_offset(track, offset, edge_margin=edge_margin)
 
 
+def save_offset_csv(path, line):
+    """Write s_m,n_m for a racing line. n is left-positive Frenet offset."""
+    path = os.path.abspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    s = np.asarray(line["s"], dtype=float)
+    n = np.asarray(line.get("offset", np.zeros_like(s)), dtype=float)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("s_m,n_m\n")
+        for si, ni in zip(s, n):
+            fh.write(f"{si:.6f},{ni:.6f}\n")
+    return path
+
+
+def load_offset_csv(track, path, edge_margin=0.5):
+    """Rebuild a line from s_m,n_m (interpolated onto this track's s)."""
+    arr = np.loadtxt(path, delimiter=",", skiprows=1)
+    if arr.ndim != 2 or arr.shape[1] < 2 or arr.shape[0] < 2:
+        raise ValueError(f"{path} needs at least two s_m,n_m rows")
+    s_ref = arr[:, 0]
+    n_ref = arr[:, 1]
+    length = float(getattr(track, "length", 0.0) or s_ref[-1])
+    # Periodic interp: wrap s onto the reference lap fraction.
+    frac_ref = (s_ref - s_ref[0]) / max(float(s_ref[-1] - s_ref[0]), 1e-9)
+    frac = np.mod(track.s - track.s[0], max(length, 1e-9)) / max(length, 1e-9)
+    offset = np.interp(frac, frac_ref, n_ref)
+    line = line_from_offset(track, offset, edge_margin=edge_margin)
+    line["source"] = os.path.abspath(path)
+    return line
+
+
 def compute_speed_profile(track, vehicle, tire, line=None, safety_factor=1.0,
                           n_passes=3, rho=RHO_AIR_SEA_LEVEL, u_max=None,
                           u_scale=None):
@@ -277,15 +308,10 @@ def compute_speed_profile(track, vehicle, tire, line=None, safety_factor=1.0,
         scale = np.clip(np.broadcast_to(np.asarray(u_scale, dtype=float), (n,)),
                         0.05, 1.0)
 
-    v_corner = np.array([
-        corner_speed_limit(
-            k, vehicle, tire, rho=rho, u_max=u_max * sc,
-            cos_theta=ct, kappa_v=kv, sin_theta=st, sin_phi=sp,
-        )
-        for k, sc, ct, kv, st, sp in zip(
-            curvature, scale, cos_pt, kappa_v, sin_pt, sin_phi,
-        )
-    ])
+    v_corner = np.asarray(corner_speed_limit(
+        curvature, vehicle, tire, rho=rho, u_max=u_max * scale,
+        cos_theta=cos_pt, kappa_v=kappa_v, sin_theta=sin_pt, sin_phi=sin_phi,
+    ), dtype=float)
 
     start_idx = int(np.argmin(v_corner))
     v = v_corner.copy()

@@ -17,7 +17,7 @@ line. Track z(s) is used by QSS (grade and vertical curvature). Optional
 from dataclasses import dataclass, replace
 import numpy as np
 from src.optimization.racing_line import (
-    geometric_racing_line, shaped_racing_line,
+    geometric_racing_line, shaped_racing_line, load_offset_csv,
 )
 from src.optimization.trajectory import optimized_racing_line
 from src.optimization.lap_time import compute_lap_time, compute_telemetry
@@ -90,7 +90,7 @@ class SimulationResult:
 class Simulator:
     def __init__(self, track, vehicle, tire: TireModel = None, mode: str = "attack",
                  line_mode: str = "centerline", weather: Weather = None,
-                 n_laps: int = 1):
+                 n_laps: int = 1, line=None, line_path: str = None):
         self.track = track
         self.vehicle = vehicle
         self.tire = tire or TireModel.from_vehicle(vehicle)
@@ -98,13 +98,17 @@ class Simulator:
         self.weather = weather or Weather()
         if mode not in DRIVING_MODES:
             raise ValueError(f"Unknown mode '{mode}', expected one of {list(DRIVING_MODES)}")
-        if line_mode not in ("centerline", "shaped", "optimized"):
-            raise ValueError("line_mode must be 'centerline', 'shaped', or 'optimized'")
+        if line_mode not in ("centerline", "shaped", "optimized", "stored"):
+            raise ValueError(
+                "line_mode must be 'centerline', 'shaped', 'optimized', or 'stored'"
+            )
         self.mode = mode
         # Default stays centerline so existing V1/V3 numbers stay comparable.
-        # Use line_mode="optimized" for the Phase 5 CasADi line.
+        # Use line_mode="optimized" for the Phase 5 line (greedy; CasADi if n_z≤12).
         self.line_mode = line_mode
         self.n_laps = max(int(n_laps), 1)
+        self._line = line
+        self._line_path = line_path
 
     def _effective_tire(self) -> TireModel:
         # Dry/damp: uniform weather scale on the tire. Wet: spatial map
@@ -123,7 +127,14 @@ class Simulator:
         grip_s = grip_along_line(self.track, self.weather)
         t_amb = float(self.weather.ambient_temp_c)
         t0 = self.weather.start_temp_c(self.thermal.t_opt_c)
-        if self.line_mode == "shaped":
+        if self._line is not None:
+            line = self._line
+        elif self.line_mode == "stored" or self._line_path:
+            path = self._line_path
+            if not path:
+                raise ValueError("line_mode='stored' needs line_path")
+            line = load_offset_csv(self.track, path, edge_margin=mode_cfg.edge_margin)
+        elif self.line_mode == "shaped":
             line = shaped_racing_line(self.track, self.vehicle)
         elif self.line_mode == "optimized":
             line = optimized_racing_line(

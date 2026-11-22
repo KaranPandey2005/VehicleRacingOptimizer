@@ -253,7 +253,9 @@ def corner_peaks(vehicle, tire, v, a_lon=0.0, rho=RHO_AIR_SEA_LEVEL, u_max=1.0,
     )
     nref_f, nref_r = static_axle_refs(vehicle)
     nref_cf, nref_cr = 0.5 * nref_f, 0.5 * nref_r
-    u_max = float(u_max)
+    u_max = np.asarray(u_max, dtype=float)
+    if u_max.ndim == 0:
+        u_max = float(u_max)
     lam = tire.load_sensitivity
     mu_y = tire.effective_mu()
     mu_x = tire.effective_mu_x()
@@ -307,12 +309,19 @@ def grip_force(vehicle, tire, v, rho=RHO_AIR_SEA_LEVEL, u_max=1.0, a_lon=0.0,
 
 def _driven_fx_cap(vehicle, fx_f, fx_r, f_eng):
     kind = str(vehicle.drivetrain).upper()
+    fx_f = np.asarray(fx_f, dtype=float)
+    fx_r = np.asarray(fx_r, dtype=float)
+    f_eng = np.asarray(f_eng, dtype=float)
     if kind == "FWD":
-        return min(f_eng, fx_f)
-    if kind == "AWD":
+        out = np.minimum(f_eng, fx_f)
+    elif kind == "AWD":
         split = float(np.clip(vehicle.awd_torque_front, 0.0, 1.0))
-        return min(f_eng * split, fx_f) + min(f_eng * (1.0 - split), fx_r)
-    return min(f_eng, fx_r)
+        out = np.minimum(f_eng * split, fx_f) + np.minimum(f_eng * (1.0 - split), fx_r)
+    else:
+        out = np.minimum(f_eng, fx_r)
+    if np.ndim(out) == 0:
+        return float(out)
+    return out
 
 
 def _leftover_axles(vehicle, tire, v, a_lon, curvature, rho, u_max,
@@ -350,6 +359,49 @@ def _corner_speed_constant_mu(k, vehicle, tire, rho, u_max, cos_theta=1.0,
     return float(min(np.sqrt(v_sq), vehicle.top_speed))
 
 
+def _corner_residual(vs, k_signed, vehicle, tire, rho, u_max, cos_theta,
+                     kappa_v, sin_theta, sin_phi):
+    """Positive ⇒ too fast to hold the turn. vs is v². Scalar or array."""
+    vs = np.maximum(np.asarray(vs, dtype=float), 0.0)
+    v = np.sqrt(vs)
+    sin_theta = np.asarray(sin_theta, dtype=float)
+    sin_phi = np.asarray(sin_phi, dtype=float)
+    k_signed = np.asarray(k_signed, dtype=float)
+    u_max = np.asarray(u_max, dtype=float)
+    flat = np.abs(sin_theta) < 1e-9
+    a_lon = np.where(flat, 0.0, G * sin_theta)
+    (dx_fl, dy_fl, dx_fr, dy_fr, dx_rl, dy_rl, dx_rr, dy_rr,
+     _nfl, _nfr, _nrl, _nrr) = corner_peaks(
+        vehicle, tire, v, a_lon=a_lon, rho=rho, u_max=u_max,
+        cos_theta=cos_theta, kappa_v=kappa_v, sin_phi=sin_phi,
+        curvature=k_signed,
+    )
+    m = vehicle.mass
+    f_lat = np.abs(m * vs * k_signed - m * G * sin_phi)
+    fy_f, fy_r = lateral_axle_forces(vehicle, f_lat)
+    pure = np.maximum(fy_f - (dy_fl + dy_fr), fy_r - (dy_rl + dy_rr))
+    f_drag = drag_force(vehicle, v, rho=rho)
+    fx_need = f_drag + m * G * sin_theta
+    f_eng = max_engine_drive_force(vehicle, np.maximum(v, 0.1))
+    over_drive = (fx_need >= 0.0) & (fx_need > f_eng + 1e-6)
+    over_brake = (fx_need < 0.0) & (-fx_need > float(vehicle.max_brake_force) + 1e-6)
+    fx_f, fx_r = split_longitudinal_force(vehicle, fx_need)
+    fx_fl, fx_fr = _split_lr(fx_f, dx_fl, dx_fr)
+    fx_rl, fx_rr = _split_lr(fx_r, dx_rl, dx_rr)
+    fy_fl, fy_fr = _split_lr(fy_f, dy_fl, dy_fr)
+    fy_rl, fy_rr = _split_lr(fy_r, dy_rl, dy_rr)
+    dy_f_left = (combined_slip_fy(dy_fl, fx_fl, dx_fl)
+                 + combined_slip_fy(dy_fr, fx_fr, dx_fr))
+    dy_r_left = (combined_slip_fy(dy_rl, fx_rl, dx_rl)
+                 + combined_slip_fy(dy_rr, fx_rr, dx_rr))
+    grade = np.maximum(fy_f - dy_f_left, fy_r - dy_r_left)
+    grade = np.where(over_drive | over_brake, 1.0, grade)
+    out = np.where(flat, pure, grade)
+    if np.ndim(out) == 0:
+        return float(out)
+    return out
+
+
 def corner_speed_limit(curvature, vehicle, tire, rho=RHO_AIR_SEA_LEVEL,
                        u_max=1.0, cos_theta=1.0, kappa_v=0.0, sin_theta=0.0,
                        sin_phi=0.0):
@@ -364,74 +416,99 @@ def corner_speed_limit(curvature, vehicle, tire, rho=RHO_AIR_SEA_LEVEL,
     Grade (a_path = 0): F_x = drag + m g sin(θ) eats the ellipse, and load
     transfer uses a_lon = g sin(θ). N still includes mg cos(θ)cos(φ) + m v² κ_v
     + m v² κ sin(φ). Lateral demand is |m v² κ − m g sin φ|.
+
+    `curvature` (and the elevation/bank/u_max args) may be arrays; QSS uses
+    that path so Spa's 3500 samples are one bisection, not 3500 Python loops.
     """
-    k_signed = float(curvature)
-    k = abs(k_signed)
-    if k < 1e-9:
-        return vehicle.top_speed
-
-    u_max = float(u_max)
-    cos_theta = float(cos_theta)
-    kappa_v = float(kappa_v)
-    sin_theta = float(sin_theta)
-    sin_phi = float(sin_phi)
-    no_aero = abs(float(vehicle.downforce_coefficient)) < 1e-12
-    flat = abs(sin_theta) < 1e-9
-    unbanked = abs(sin_phi) < 1e-9
-    if flat and unbanked and no_aero and abs(tire.load_sensitivity) < 1e-12:
-        return _corner_speed_constant_mu(
-            k, vehicle, tire, rho, u_max, cos_theta=cos_theta, kappa_v=kappa_v,
+    k_signed = np.asarray(curvature, dtype=float)
+    scalar = k_signed.ndim == 0
+    if scalar:
+        k_signed_s = float(k_signed)
+        k = abs(k_signed_s)
+        if k < 1e-9:
+            return vehicle.top_speed
+        u_max_s = float(np.asarray(u_max).reshape(-1)[0])
+        cos_theta_s = float(np.asarray(cos_theta).reshape(-1)[0])
+        kappa_v_s = float(np.asarray(kappa_v).reshape(-1)[0])
+        sin_theta_s = float(np.asarray(sin_theta).reshape(-1)[0])
+        sin_phi_s = float(np.asarray(sin_phi).reshape(-1)[0])
+        no_aero = abs(float(vehicle.downforce_coefficient)) < 1e-12
+        flat = abs(sin_theta_s) < 1e-9
+        unbanked = abs(sin_phi_s) < 1e-9
+        if flat and unbanked and no_aero and abs(tire.load_sensitivity) < 1e-12:
+            return _corner_speed_constant_mu(
+                k, vehicle, tire, rho, u_max_s,
+                cos_theta=cos_theta_s, kappa_v=kappa_v_s,
+            )
+        vs_hi = vehicle.top_speed ** 2
+        r0 = _corner_residual(
+            0.0, k_signed_s, vehicle, tire, rho, u_max_s, cos_theta_s,
+            kappa_v_s, sin_theta_s, sin_phi_s,
         )
-
-    m = vehicle.mass
-    a_lon = 0.0 if flat else G * sin_theta
-
-    def residual(vs):
-        vs = max(vs, 0.0)
-        v = np.sqrt(vs)
-        (dx_fl, dy_fl, dx_fr, dy_fr, dx_rl, dy_rl, dx_rr, dy_rr,
-         _nfl, _nfr, _nrl, _nrr) = corner_peaks(
-            vehicle, tire, v, a_lon=a_lon, rho=rho, u_max=u_max,
-            cos_theta=cos_theta, kappa_v=kappa_v, sin_phi=sin_phi,
-            curvature=k_signed,
+        r1 = _corner_residual(
+            vs_hi, k_signed_s, vehicle, tire, rho, u_max_s, cos_theta_s,
+            kappa_v_s, sin_theta_s, sin_phi_s,
         )
-        f_lat = abs(m * vs * k_signed - m * G * sin_phi)
-        fy_f, fy_r = lateral_axle_forces(vehicle, f_lat)
-        if flat:
-            return max(fy_f - (dy_fl + dy_fr), fy_r - (dy_rl + dy_rr))
-        f_drag = drag_force(vehicle, v, rho=rho)
-        fx_need = f_drag + m * G * sin_theta
-        if fx_need >= 0.0:
-            if fx_need > max_engine_drive_force(vehicle, max(v, 0.1)) + 1e-6:
-                return 1.0
-        elif -fx_need > float(vehicle.max_brake_force) + 1e-6:
-            return 1.0
-        fx_f, fx_r = split_longitudinal_force(vehicle, fx_need)
-        fx_fl, fx_fr = _split_lr(fx_f, dx_fl, dx_fr)
-        fx_rl, fx_rr = _split_lr(fx_r, dx_rl, dx_rr)
-        fy_fl, fy_fr = _split_lr(fy_f, dy_fl, dy_fr)
-        fy_rl, fy_rr = _split_lr(fy_r, dy_rl, dy_rr)
-        dy_f_left = (combined_slip_fy(dy_fl, fx_fl, dx_fl)
-                     + combined_slip_fy(dy_fr, fx_fr, dx_fr))
-        dy_r_left = (combined_slip_fy(dy_rl, fx_rl, dx_rl)
-                     + combined_slip_fy(dy_rr, fx_rr, dx_rr))
-        return max(fy_f - dy_f_left, fy_r - dy_r_left)
+        if r0 >= 0:
+            return 0.0
+        if r1 < 0:
+            return vehicle.top_speed
+        lo, hi = 0.0, vs_hi
+        for _ in range(48):
+            mid = 0.5 * (lo + hi)
+            if _corner_residual(
+                mid, k_signed_s, vehicle, tire, rho, u_max_s, cos_theta_s,
+                kappa_v_s, sin_theta_s, sin_phi_s,
+            ) > 0.0:
+                hi = mid
+            else:
+                lo = mid
+        return float(np.sqrt(0.5 * (lo + hi)))
 
-    vs_hi = vehicle.top_speed ** 2
-    r0 = residual(0.0)
-    r1 = residual(vs_hi)
-    if r0 >= 0:
-        return 0.0
-    if r1 < 0:
-        return vehicle.top_speed
-    lo, hi = 0.0, vs_hi
-    for _ in range(48):
-        mid = 0.5 * (lo + hi)
-        if residual(mid) > 0.0:
-            hi = mid
-        else:
-            lo = mid
-    return float(np.sqrt(0.5 * (lo + hi)))
+    n = k_signed.size
+    u_max = np.broadcast_to(np.asarray(u_max, dtype=float), (n,)).copy()
+    cos_theta = np.broadcast_to(np.asarray(cos_theta, dtype=float), (n,)).copy()
+    kappa_v = np.broadcast_to(np.asarray(kappa_v, dtype=float), (n,)).copy()
+    sin_theta = np.broadcast_to(np.asarray(sin_theta, dtype=float), (n,)).copy()
+    sin_phi = np.broadcast_to(np.asarray(sin_phi, dtype=float), (n,)).copy()
+    out = np.full(n, float(vehicle.top_speed))
+    k = np.abs(k_signed)
+    active = k >= 1e-9
+    if not np.any(active):
+        return out
+    vs_hi = float(vehicle.top_speed) ** 2
+    ka, ua, cta, kva, sta, spa = (
+        k_signed[active], u_max[active], cos_theta[active],
+        kappa_v[active], sin_theta[active], sin_phi[active],
+    )
+    r0 = _corner_residual(
+        np.zeros_like(ka), ka, vehicle, tire, rho, ua, cta, kva, sta, spa,
+    )
+    r1 = _corner_residual(
+        np.full_like(ka, vs_hi), ka, vehicle, tire, rho, ua, cta, kva, sta, spa,
+    )
+    zero = r0 >= 0.0
+    top = (~zero) & (r1 < 0.0)
+    bisect = ~(zero | top)
+    vs_lo = np.zeros(int(np.count_nonzero(bisect)))
+    vs_hi_a = np.full_like(vs_lo, vs_hi)
+    if np.any(bisect):
+        kb, ub, ctb, kvb, stb, spb = (
+            ka[bisect], ua[bisect], cta[bisect], kva[bisect], sta[bisect], spa[bisect],
+        )
+        for _ in range(48):
+            mid = 0.5 * (vs_lo + vs_hi_a)
+            too_fast = _corner_residual(
+                mid, kb, vehicle, tire, rho, ub, ctb, kvb, stb, spb,
+            ) > 0.0
+            vs_hi_a = np.where(too_fast, mid, vs_hi_a)
+            vs_lo = np.where(too_fast, vs_lo, mid)
+    sub = np.empty(ka.shape, dtype=float)
+    sub[zero] = 0.0
+    sub[top] = float(vehicle.top_speed)
+    sub[bisect] = np.sqrt(0.5 * (vs_lo + vs_hi_a))
+    out[active] = sub
+    return out
 
 
 def max_traction_accel(vehicle, tire, v, rho=RHO_AIR_SEA_LEVEL,

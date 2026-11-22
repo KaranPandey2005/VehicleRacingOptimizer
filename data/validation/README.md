@@ -24,3 +24,5 @@ python3 -m app.correlate --line shaped
 Or in the GUI: **Overlay v(s) CSV**.
 
 `targets.json` holds the published F3 Spa pole (2:04.253) as a **scalar** target only.
+
+`spa_f3_offset.csv` is this sim's greedy racing line (`s_m,n_m`, left-positive Frenet offset), not a GPS log. Correlate uses it so the pole residual is not OSM-centerline-only. Rebuild with `python3 -m app.correlate --rebuild-line`.

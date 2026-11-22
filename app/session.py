@@ -54,7 +54,11 @@ def slow_run_warning(track_key: str, line_mode: str) -> str:
     if line_mode != "optimized":
         return ""
     if track_key == "Spa-Francorchamps":
-        return "Spa + optimized can take hours (thermally consistent QSS). Centerline is much faster."
+        return (
+            "Spa + optimized is a greedy thermal QSS over ~27 corners "
+            "(no IPOPT on this size). A stored spa_f3_offset.csv is one QSS. "
+            "Centerline is still the fast path."
+        )
     return "Optimized line is slower to compute than centerline."
 
 

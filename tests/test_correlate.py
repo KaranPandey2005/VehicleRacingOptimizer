@@ -19,11 +19,11 @@ from src.vehicle.vehicle import Vehicle
 from src.weather.weather import Weather
 
 
-def test_correlate_default_lines_are_centerline_and_shaped():
-    assert resolve_line_modes(None) == ["centerline", "shaped"]
+def test_correlate_default_lines_are_centerline_and_optimized():
+    assert resolve_line_modes(None) == ["centerline", "optimized"]
     assert resolve_line_modes(["shaped"]) == ["shaped"]
-    assert resolve_line_modes(["shaped", "centerline"]) == ["shaped", "centerline"]
-    assert resolve_line_modes(["centerline,shaped"]) == ["centerline", "shaped"]
+    assert resolve_line_modes(["optimized", "centerline"]) == ["optimized", "centerline"]
+    assert resolve_line_modes(["centerline,optimized"]) == ["centerline", "optimized"]
 
 
 def test_published_pole_is_the_2025_scalar_not_a_mu_target():

@@ -55,10 +55,13 @@ def torque_curve_points(vehicle):
     return pts[:, 0], pts[:, 1]
 
 
-def engine_torque_nm(vehicle, rpm: float) -> float:
+def engine_torque_nm(vehicle, rpm):
     rpms, tqs = torque_curve_points(vehicle)
-    rpm = float(np.clip(rpm, rpms[0], rpms[-1]))
-    return float(np.interp(rpm, rpms, tqs))
+    rpm = np.clip(np.asarray(rpm, dtype=float), rpms[0], rpms[-1])
+    out = np.interp(rpm, rpms, tqs)
+    if np.ndim(out) == 0:
+        return float(out)
+    return out
 
 
 def gear_ratios(vehicle):
@@ -81,36 +84,48 @@ def gear_ratios(vehicle):
     return [g_1 * (ratio ** i) for i in range(n)]
 
 
-def engine_rpm(vehicle, v, gear: float) -> float:
-    omega_w = max(float(v), 0.1) / tire_radius_m(vehicle)
-    return omega_w * float(gear) * float(vehicle.final_drive) * 60.0 / (2.0 * math.pi)
+def engine_rpm(vehicle, v, gear: float):
+    omega_w = np.maximum(np.asarray(v, dtype=float), 0.1) / tire_radius_m(vehicle)
+    rpm = omega_w * float(gear) * float(vehicle.final_drive) * 60.0 / (2.0 * math.pi)
+    if np.ndim(rpm) == 0:
+        return float(rpm)
+    return rpm
 
 
-def max_engine_drive_force(vehicle, v: float) -> float:
+def max_engine_drive_force(vehicle, v):
     """Best-gear tractive force (N) before tire grip is applied."""
-    v_safe = max(float(v), 1.0)
+    v_in = np.asarray(v, dtype=float)
+    scalar = v_in.ndim == 0
+    v_safe = np.maximum(np.atleast_1d(v_in), 1.0)
     r = tire_radius_m(vehicle)
     eta = float(np.clip(vehicle.drivetrain_efficiency, 0.5, 1.0))
     fd = max(float(vehicle.final_drive), 1.0)
     rpm_idle = float(vehicle.rpm_idle)
     rpm_red = float(vehicle.rpm_redline)
     gears = gear_ratios(vehicle)
-    best = 0.0
+    best = np.zeros_like(v_safe)
     for g in gears:
-        rpm = engine_rpm(vehicle, v_safe, g)
-        if rpm < 0.75 * rpm_idle:
-            continue
-        if rpm > rpm_red * 1.03:
-            continue
-        tq = engine_torque_nm(vehicle, min(rpm, rpm_red))
+        rpm = np.atleast_1d(np.asarray(engine_rpm(vehicle, v_safe, g), dtype=float))
+        ok = (rpm >= 0.75 * rpm_idle) & (rpm <= rpm_red * 1.03)
+        tq = engine_torque_nm(vehicle, np.minimum(rpm, rpm_red))
         force = tq * g * fd * eta / r
-        if force > best:
-            best = force
-    if best <= 0.0:
-        # Crawl in 1st or overspeed in top: still allow P/v.
-        g = gears[0] if v_safe < 0.4 * float(vehicle.top_speed) else gears[-1]
-        rpm = min(engine_rpm(vehicle, v_safe, g), rpm_red)
-        best = engine_torque_nm(vehicle, rpm) * g * fd * eta / r
-    best = min(best, float(vehicle.max_power) / v_safe)
-    best = min(best, float(vehicle.max_traction_force))
-    return max(best, 0.0)
+        best = np.where(ok, np.maximum(best, force), best)
+    need = best <= 0.0
+    if np.any(need):
+        g_lo, g_hi = gears[0], gears[-1]
+        pick = np.where(v_safe < 0.4 * float(vehicle.top_speed), g_lo, g_hi)
+        fallback = np.zeros_like(v_safe)
+        for g in (g_lo, g_hi):
+            use = need & (pick == g)
+            if not np.any(use):
+                continue
+            rpm_g = np.minimum(engine_rpm(vehicle, v_safe, g), rpm_red)
+            tq = engine_torque_nm(vehicle, rpm_g)
+            fallback = np.where(use, tq * g * fd * eta / r, fallback)
+        best = np.where(need, fallback, best)
+    best = np.minimum(best, float(vehicle.max_power) / v_safe)
+    best = np.minimum(best, float(vehicle.max_traction_force))
+    best = np.maximum(best, 0.0)
+    if scalar:
+        return float(best[0])
+    return best

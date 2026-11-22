@@ -60,7 +60,7 @@ cd VehicleRacingOptimizer
 pip install -r requirements.txt
 python3 -m app.main                 # CLI demo, writes plots to ./output/
 python3 -m app.gui                  # Phase 8 desktop GUI (hot tires default)
-python3 -m app.correlate            # Phase 9: F3 Spa centerline+shaped vs pole
+python3 -m app.correlate            # Phase 9: F3 Spa centerline+racing line vs pole
 pytest                              # test suite
 ```
 
@@ -286,21 +286,21 @@ exists, fitted combined-slip later.
    T₀ (one wrap). An extra hidden wrap used to cool F3 Spa onto
    \(\mu_\text{floor}\) for both settings, so lap time did not move.
 2. **v(s) overlay.** Drop a CSV at `data/validation/` (`s_m,v_mps` or
-   `s_m,v_kmh`). `python3 -m app.correlate` runs F3 Spa Attack on
-   **centerline and shaped**, prints Δ vs the published 2025 pole
-   (2:04.253), and writes `output/f3_spa_correlation.png`. `--line shaped`
-   runs only the heuristic line. The GUI **Correlation** tab / **Overlay
-   v(s) CSV** overlays whatever line you just ran. RMSE is on lap
-   fraction so OSM length vs a 7 km GPS lap still overlays.
+   `s_m,v_kmh`). `python3 -m app.correlate` runs F3 Spa Attack on the
+   **OSM centerline and the Phase 5 racing line**, prints Δ vs the
+   published 2025 pole (2:04.253), and writes
+   `output/f3_spa_correlation.png`. The racing line is greedy thermal QSS
+   (CasADi polish only when \(n_z \le 12\); Spa is 54 vars). A stored
+   `data/validation/spa_f3_offset.csv` skips the rebuild. `--line shaped`
+   is still the slow heuristic. RMSE is on lap fraction.
 3. **Published pole is a scalar only.** `data/validation/targets.json`
    holds 124.253 s. There is no MoTeC file in this repo.
 
 **What is not:** retuning `fia_f3.json` `tire_mu` to close the gap.
 The OSM centerline plus an unvalidated JSON car is expected to miss
 pole. Shaped is a cheap geometric heuristic (often slower than
-centerline) — it is in the overlay so you can see that, not because it
-is the pole line. Optimized Spa is still the hours-long path
-(`--line optimized` if you mean it).
+centerline). The pole residual is meant to be read on the **optimized /
+stored n(s) line**, not OSM centerline. Do not invent Spa φ.
 
 ### Phase 11: Measured track → optimizer → HUD
 
@@ -351,8 +351,9 @@ GPX loader yet — do not dump a polar ring or a raw NMEA stream into
 `Track` into the existing `Simulator`. Cars stay the JSON vehicles
 (Subaru BRZ, Honda Fit, FIA F3 — illustrative). Modes stay Attack /
 Race / Safe. Weather still moves the line (`μ(s,n)` when wet). CasADi
-polishes when available (25 IPOPT iters if `n_z ≤ 12`, else 8; Spa is
-27 peaks / 54 vars → 8). Lap replay already plays QSS \(v(s)\) with
+polishes when available (25 IPOPT iters if `n_z ≤ 12`). Spa is 27 peaks /
+54 vars — greedy only, no IPOPT finite-diff (that was another ~200 thermal
+QSS evals). A stored `spa_f3_offset.csv` is one QSS. Lap replay already plays QSS \(v(s)\) with
 FIA-style sectors on Spa and four created sectors on the rectangle.
 The HUD already shows the line, estimated corner loads, and
 `Δ = t_live(s) − t_ghost(s)` vs the previous completed run on the same
