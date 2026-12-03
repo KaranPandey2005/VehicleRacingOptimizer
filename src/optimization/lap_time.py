@@ -17,24 +17,37 @@ Lateral acceleration:
 import numpy as np
 
 
+def segment_dt(profile):
+    """Time (s) on each polyline segment, including the wrap to s=0."""
+    v = np.asarray(profile["v"], dtype=float)
+    ds = np.asarray(profile["ds"], dtype=float)
+    if profile.get("standing_start"):
+        # Do not wrap 1/v onto v[0]=0 (that is ~10 s for the first 2 m
+        # and another ~10 s at the line). Constant-a on each segment;
+        # last meters into the line at v[-1].
+        v_end = np.concatenate([v[1:], v[-1:]])
+        denom = np.maximum(v + v_end, 0.2)
+        return 2.0 * ds / denom
+    inv_v = 1.0 / np.maximum(v, 0.1)
+    return 0.5 * (inv_v + np.roll(inv_v, -1)) * ds
+
+
 def compute_lap_time(profile):
     """Integrate ds/v around the closed loop using the trapezoidal rule on 1/v."""
-    v = profile["v"]
-    ds = profile["ds"]
-    inv_v = 1.0 / np.maximum(v, 0.1)  # guard against div-by-zero
-    # trapezoidal: for each segment i -> i+1 (wrapping), average of 1/v at endpoints * ds
-    inv_v_next = np.roll(inv_v, -1)
-    dt = 0.5 * (inv_v + inv_v_next) * ds
-    return float(np.sum(dt))
+    return float(np.sum(segment_dt(profile)))
 
 
 def compute_telemetry(profile):
     """Derive acceleration channels and summary stats from a solved speed profile."""
-    v = profile["v"]
-    ds = profile["ds"]
+    v = np.asarray(profile["v"], dtype=float)
+    ds = np.asarray(profile["ds"], dtype=float)
     curvature = profile["curvature"]
 
-    v_next = np.roll(v, -1)
+    if profile.get("standing_start"):
+        # Open lap: do not treat v[-1] → v[0]=0 as a 30 g stop at the line.
+        v_next = np.concatenate([v[1:], v[-1:]])
+    else:
+        v_next = np.roll(v, -1)
     a_lon = (v_next ** 2 - v ** 2) / (2.0 * np.maximum(ds, 1e-6))
     a_lat = v ** 2 * curvature
 

@@ -262,7 +262,7 @@ def load_offset_csv(track, path, edge_margin=0.5):
 
 def compute_speed_profile(track, vehicle, tire, line=None, safety_factor=1.0,
                           n_passes=3, rho=RHO_AIR_SEA_LEVEL, u_max=None,
-                          u_scale=None):
+                          u_scale=None, standing_start=False):
     """
     Compute a vehicle-specific speed profile v(s) along a racing line.
 
@@ -276,6 +276,10 @@ def compute_speed_profile(track, vehicle, tire, line=None, safety_factor=1.0,
         Optional per-sample multiplier on u_max (Phase 10c μ(T), stacked
         with wet μ(s,n) in qss_with_thermal). Length n or a scalar.
         Default 1 (temperature / surface not yet applied).
+
+    standing_start
+        If True, pin v=0 at s=0 (grid) and do not wrap speed around the
+        lap. Flying (default) is still the closed-loop QSS. Not an out-lap.
 
     Elevation (z on the line / track): tire/aero accel is unchanged; the
     kinematic update is v² += 2 (a − g sin θ) ds_3d. Corner N uses
@@ -313,40 +317,73 @@ def compute_speed_profile(track, vehicle, tire, line=None, safety_factor=1.0,
         cos_theta=cos_pt, kappa_v=kappa_v, sin_theta=sin_pt, sin_phi=sin_phi,
     ), dtype=float)
 
-    start_idx = int(np.argmin(v_corner))
-    v = v_corner.copy()
+    standing = bool(standing_start)
+    if standing:
+        v = np.zeros(n, dtype=float)
+        for _ in range(n_passes):
+            for i in range(1, n):
+                a_tire = max_traction_accel(
+                    vehicle, tire, v[i - 1], rho=rho,
+                    curvature=curvature[i - 1], u_max=u_max * scale[i - 1],
+                    cos_theta=cos_pt[i - 1], kappa_v=kappa_v[i - 1],
+                    sin_phi=sin_phi[i - 1],
+                )
+                a_path = a_tire - G * sin_seg[i - 1]
+                v_reachable = np.sqrt(
+                    max(v[i - 1] ** 2 + 2 * a_path * ds[i - 1], 0.0)
+                )
+                v[i] = min(v_corner[i], v_reachable)
+            for i in range(n - 2, 0, -1):
+                a_brake = max_braking_decel(
+                    vehicle, tire, v[i + 1], rho=rho,
+                    curvature=curvature[i + 1], u_max=u_max * scale[i + 1],
+                    cos_theta=cos_pt[i + 1], kappa_v=kappa_v[i + 1],
+                    sin_phi=sin_phi[i + 1],
+                )
+                a_path = -a_brake - G * sin_seg[i]
+                v_reachable = np.sqrt(
+                    max(v[i + 1] ** 2 - 2 * a_path * ds[i], 0.0)
+                )
+                v[i] = min(v[i], v_reachable)
+        v[0] = 0.0
+    else:
+        start_idx = int(np.argmin(v_corner))
+        v = v_corner.copy()
+        for _ in range(n_passes):
+            order = (np.arange(n) + start_idx) % n
+            for j in range(1, n):
+                i_prev = order[j - 1]
+                i_cur = order[j]
+                seg_len = ds[i_prev]
+                a_tire = max_traction_accel(
+                    vehicle, tire, v[i_prev], rho=rho,
+                    curvature=curvature[i_prev], u_max=u_max * scale[i_prev],
+                    cos_theta=cos_pt[i_prev], kappa_v=kappa_v[i_prev],
+                    sin_phi=sin_phi[i_prev],
+                )
+                a_path = a_tire - G * sin_seg[i_prev]
+                v_reachable = np.sqrt(
+                    max(v[i_prev] ** 2 + 2 * a_path * seg_len, 0.0)
+                )
+                v[i_cur] = min(v_corner[i_cur], v_reachable)
 
-    for _ in range(n_passes):
-        order = (np.arange(n) + start_idx) % n
-        for j in range(1, n):
-            i_prev = order[j - 1]
-            i_cur = order[j]
-            seg_len = ds[i_prev]
-            a_tire = max_traction_accel(
-                vehicle, tire, v[i_prev], rho=rho,
-                curvature=curvature[i_prev], u_max=u_max * scale[i_prev],
-                cos_theta=cos_pt[i_prev], kappa_v=kappa_v[i_prev],
-                sin_phi=sin_phi[i_prev],
-            )
-            a_path = a_tire - G * sin_seg[i_prev]
-            v_reachable = np.sqrt(max(v[i_prev] ** 2 + 2 * a_path * seg_len, 0.0))
-            v[i_cur] = min(v_corner[i_cur], v_reachable)
-
-        for j in range(n - 1, -1, -1):
-            i_cur = order[j]
-            if i_cur == start_idx:
-                continue
-            i_next = order[(j + 1) % n]
-            seg_len = ds[i_cur]
-            a_brake = max_braking_decel(
-                vehicle, tire, v[i_next], rho=rho,
-                curvature=curvature[i_next], u_max=u_max * scale[i_next],
-                cos_theta=cos_pt[i_next], kappa_v=kappa_v[i_next],
-                sin_phi=sin_phi[i_next],
-            )
-            a_path = -a_brake - G * sin_seg[i_cur]
-            v_reachable = np.sqrt(max(v[i_next] ** 2 - 2 * a_path * seg_len, 0.0))
-            v[i_cur] = min(v[i_cur], v_reachable)
+            for j in range(n - 1, -1, -1):
+                i_cur = order[j]
+                if i_cur == start_idx:
+                    continue
+                i_next = order[(j + 1) % n]
+                seg_len = ds[i_cur]
+                a_brake = max_braking_decel(
+                    vehicle, tire, v[i_next], rho=rho,
+                    curvature=curvature[i_next], u_max=u_max * scale[i_next],
+                    cos_theta=cos_pt[i_next], kappa_v=kappa_v[i_next],
+                    sin_phi=sin_phi[i_next],
+                )
+                a_path = -a_brake - G * sin_seg[i_cur]
+                v_reachable = np.sqrt(
+                    max(v[i_next] ** 2 - 2 * a_path * seg_len, 0.0)
+                )
+                v[i_cur] = min(v[i_cur], v_reachable)
 
     return {
         "s": s,
@@ -365,4 +402,5 @@ def compute_speed_profile(track, vehicle, tire, line=None, safety_factor=1.0,
         "offset": np.asarray(line.get("offset", np.zeros_like(s)), dtype=float),
         "u_max": float(u_max),
         "u_scale": scale,
+        "standing_start": standing,
     }

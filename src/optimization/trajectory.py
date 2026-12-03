@@ -3,11 +3,19 @@ Phase 5: CasADi racing-line optimizer.
 
 The path is a classic racing-line *shape* through each detected corner
 (outside on entry, inside at the apex, outside on exit), with C1 half-cosine
-blends. Every curvature peak is a decision corner. Amplitudes are chosen by
-a greedy QSS search (keep a change only if the lap gets faster), then a
-CasADi polish whenever CasADi is available.
+blends. Transition length follows the curvature *span* of that corner plus a
+short straight lead — not a fraction of the gap to the next apex. A long
+blend sits parallel to the road on the inside and *tightens* the corner.
 
-The centerline is only kept if the solved line is not faster.
+Half-cosine is only C1, and QSS uses Frenet n_ss, so knot kinks spike |κ|
+above the road. A ~12 m wrap-Gaussian on small tracks drops rectangle kmax
+below the road; 2 m left the spikes in and the search threw the line away.
+
+Every curvature peak is a decision corner. Greedy starts from a wide
+out-in-out (not n=0). On a tiny track, if that line already beats the
+middle, skip the 4×4 thermal grid and IPOPT finite-diff (minutes → seconds).
+CasADi still polishes when the search is close. The centerline is only
+kept if it still wins.
 
 Each QSS cost eval is thermally consistent (QSS at T0 → 3-zone T(s) →
 QSS with μ(T_surface)). That makes Spa optimized slower than a cold-start
@@ -37,6 +45,21 @@ def casadi_available() -> bool:
         return True
     except ImportError:
         return False
+
+
+def _walk_span(k_abs, start, step, thresh):
+    """Samples from `start` toward `step` (±1) while |κ| stays above thresh."""
+    n = len(k_abs)
+    i = int(start)
+    steps = 0
+    limit = max(n // 4, 2)
+    while steps < limit:
+        j = (i + step) % n
+        if float(k_abs[j]) < thresh:
+            break
+        i = j
+        steps += 1
+    return steps
 
 
 def _detect_corners(track, max_corners=None):
@@ -81,8 +104,12 @@ def _detect_corners(track, max_corners=None):
         return []
 
     if max_corners is not None and peaks.size > max_corners:
-        order = np.argsort(heights)[::-1][:max_corners]
-        peaks = np.sort(peaks[order])
+        strongest = np.argsort(heights)[::-1][:max_corners]
+        peaks_sel = peaks[strongest]
+        heights_sel = heights[strongest]
+        order_s = np.argsort(peaks_sel)
+        peaks = peaks_sel[order_s]
+        heights = heights_sel[order_s]
 
     peak_s = s[peaks].astype(float)
     signs = np.sign(k[peaks])
@@ -92,15 +119,24 @@ def _detect_corners(track, max_corners=None):
         gaps = np.array([length])
     else:
         gaps = np.diff(np.concatenate([peak_s, peak_s[:1] + length]))
-    # Split each gap between the previous exit and the next entry so knots
-    # never interleave (that was folding Spa's 27 peaks into a tighter line).
-    share = np.minimum(np.clip(0.38 * gaps, 12.0, 380.0), 0.40 * gaps)
+    # Cap so neighbouring out-in-out knots cannot interleave (Spa).
+    gap_cap = np.minimum(np.clip(0.42 * gaps, 10.0, 90.0), 0.45 * gaps)
 
     corners = []
     n_c = len(peaks)
     for i, idx in enumerate(peaks):
-        tr_in = float(share[(i - 1) % n_c])
-        tr_out = float(share[i])
+        h = float(heights[i])
+        thresh = max(0.45 * h, 0.5 * height)
+        span_in = _walk_span(k_abs, idx, -1, thresh) * ds
+        span_out = _walk_span(k_abs, idx, 1, thresh) * ds
+        # Half the arc plus a short straight lead: enough n_ss at the apex
+        # to *widen* the path. 0.38 of a 400 m gap was ~150 m and sat
+        # concentric-inside (tighter than the road).
+        lead = float(np.clip(0.30 * (span_in + span_out), 8.0, 40.0))
+        tr_in = min(span_in + lead, float(gap_cap[(i - 1) % n_c]))
+        tr_out = min(span_out + lead, float(gap_cap[i]))
+        tr_in = max(tr_in, 8.0)
+        tr_out = max(tr_out, 8.0)
         corners.append({
             "s": float(s[idx]),
             "sign": float(signs[i]),
@@ -127,7 +163,11 @@ def _offset_from_z(track, z, corners, apex_shift=0.0):
         knots_n.extend([-sgn * n_out, sgn * n_in, -sgn * n_out])
     offset = _half_cosine_periodic(track.s, knots_s, knots_n, track.length)
     ds = float(np.median(np.diff(track.s))) if len(track.s) > 1 else 1.0
-    sigma = max(6.0 / max(ds, 0.5), 1.0)
+    # ~12 m kills knot κ spikes on the rectangle (kmax 0.045 vs road 0.05)
+    # and the out-in-out beats the centerline. Lighter on a real circuit so
+    # 30 m chicanes are not blended into one bump.
+    sigma_m = 12.0 if len(corners) <= 8 else 4.0
+    sigma = max(sigma_m / max(ds, 0.5), 1.0)
     return gaussian_filter1d(offset, sigma=sigma, mode="wrap")
 
 
@@ -260,12 +300,22 @@ def _greedy_corners_qss(track, vehicle, tire, safety_factor, n_max, edge_margin,
     wider line if wall risk / tire stress outweigh the seconds saved.
     """
     n_z = 2 * len(corners)
-    z = np.zeros(n_z)
+    # Start from a wide out-in-out, not the centerline. n=0 first made the
+    # search keep the middle whenever knot κ spikes made a cut slower.
+    z = np.full(n_z, n_max)
     best_cost, _t, _ = _qss_lap(
         track, vehicle, tire, safety_factor, z, corners, edge_margin, apex_shift,
         rho=rho, driving_mode=driving_mode,
         thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
     )
+    cost0, _t0, _ = _qss_lap(
+        track, vehicle, tire, safety_factor, np.zeros(n_z), corners, edge_margin,
+        apex_shift, rho=rho, driving_mode=driving_mode,
+        thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
+    )
+    if cost0 < best_cost - 1e-4:
+        z[:] = 0.0
+        best_cost = cost0
     strength = []
     for c in corners:
         idx = int(np.argmin(np.abs(track.s - c["s"])))
@@ -346,34 +396,53 @@ def optimized_racing_line(track, vehicle, tire, safety_factor=1.0,
               flush=True)
 
     try:
-        z = _greedy_corners_qss(
-            track, vehicle, tire, safety_factor, n_max, edge_margin,
-            corners, apex_shift, verbose=verbose, rho=rho,
-            driving_mode=driving_mode,
-            thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
-        )
+        z = np.full(n_z, n_max)
         cost_g, t_g, _ = _qss_lap(
             track, vehicle, tire, safety_factor, z, corners, edge_margin,
             apex_shift, rho=rho, driving_mode=driving_mode,
             thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
         )
-        # IPOPT finite-diff on 54 Spa variables is another ~200 thermal QSS
-        # evals. Polish only when the track is small (rectangle / chicane).
-        if casadi_available() and n_z <= 12:
-            z_p = _solve_qss(
+        # Rectangle: a full-width out-in-out is already faster than the
+        # middle. The 4×4 thermal grid is ~1–2 min; IPOPT FD is tens of
+        # minutes. Only search if that line did not already win.
+        already_fast = len(corners) <= 8 and t_g < t_cen - 0.20
+        if already_fast:
+            if verbose:
+                print(
+                    f"Phase 5: wide out-in-out {t_g:.2f} s vs centerline "
+                    f"{t_cen:.2f} s; skipping greedy/IPOPT.",
+                    flush=True,
+                )
+        else:
+            z = _greedy_corners_qss(
                 track, vehicle, tire, safety_factor, n_max, edge_margin,
-                corners, apex_shift, z, verbose=verbose, rho=rho,
+                corners, apex_shift, verbose=verbose, rho=rho,
                 driving_mode=driving_mode,
                 thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
             )
-            cost_p, t_p, _ = _qss_lap(
-                track, vehicle, tire, safety_factor, z_p, corners, edge_margin,
+            cost_g, t_g, _ = _qss_lap(
+                track, vehicle, tire, safety_factor, z, corners, edge_margin,
                 apex_shift, rho=rho, driving_mode=driving_mode,
                 thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
             )
-            if cost_p <= cost_g + 1e-3:
-                z = z_p
-                t_g = t_p
+            # IPOPT finite-diff on 54 Spa variables is another ~200 thermal
+            # QSS evals. Polish small tracks only when greedy is still close.
+            if casadi_available() and n_z <= 12 and t_g > t_cen - 0.15:
+                z_p = _solve_qss(
+                    track, vehicle, tire, safety_factor, n_max, edge_margin,
+                    corners, apex_shift, z, verbose=verbose, rho=rho,
+                    driving_mode=driving_mode,
+                    thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
+                )
+                cost_p, t_p, _ = _qss_lap(
+                    track, vehicle, tire, safety_factor, z_p, corners,
+                    edge_margin, apex_shift, rho=rho,
+                    driving_mode=driving_mode,
+                    thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
+                )
+                if cost_p <= cost_g + 1e-3:
+                    z = z_p
+                    t_g = t_p
     except Exception as exc:
         if verbose:
             print(f"Phase 5 NLP failed ({exc}); using centerline.")

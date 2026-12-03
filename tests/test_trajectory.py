@@ -49,14 +49,38 @@ def test_optimized_line_stays_in_bounds():
     assert np.all(dist <= track.width / 2.0 + 1e-6)
 
 
+def test_rectangle_out_in_out_span_is_the_corner_not_the_straight():
+    """A 150 m blend sits inside-concentric and is slower than the middle."""
+    track = default_track()
+    corners = _detect_corners(track)
+    assert len(corners) >= 4
+    for c in corners:
+        assert c["trans_in"] < 80.0
+        assert c["trans_out"] < 80.0
+        assert c["trans_in"] >= 8.0
+        assert c["trans_out"] >= 8.0
+
+
 def test_optimized_line_not_slower_than_centerline():
     track = default_track()
     vehicle = Vehicle()
     tire = TireModel(mu=vehicle.tire_mu)
     sim_c = Simulator(track, vehicle, tire, mode="attack", line_mode="centerline").run()
     sim_o = Simulator(track, vehicle, tire, mode="attack", line_mode="optimized").run()
-    # 0.05 s is the same referee tolerance used inside the optimizer fallback.
-    assert sim_o.lap_time <= sim_c.lap_time + 0.05
+    # A real racing line must beat the middle, not merely tie it.
+    assert sim_o.lap_time < sim_c.lap_time - 0.15
+    assert not sim_o.used_fallback
+
+
+def test_optimized_line_uses_some_track_width_or_falls_back_honestly():
+    track = default_track()
+    vehicle = Vehicle()
+    tire = TireModel(mu=vehicle.tire_mu)
+    line = optimized_racing_line(track, vehicle, tire)
+    offset_span = float(np.max(np.abs(line["offset"])))
+    assert not line.get("used_fallback")
+    # ~5.5 m of usable half-width on the 12 m rectangle; use a real cut.
+    assert offset_span > 2.0
 
 
 def test_optimized_mode_runs_and_is_finite():
@@ -71,14 +95,14 @@ def test_optimized_mode_runs_and_is_finite():
     assert np.all(result.profile["v"] <= result.profile["v_corner_limit"] + 1e-6)
 
 
-def test_optimized_line_uses_some_track_width_or_falls_back_honestly():
+def test_optimized_line_cuts_every_rectangle_corner():
     track = default_track()
     vehicle = Vehicle()
     tire = TireModel(mu=vehicle.tire_mu)
     line = optimized_racing_line(track, vehicle, tire)
-    offset_span = float(np.max(np.abs(line["offset"])))
-    if line.get("used_fallback"):
-        assert offset_span < 1e-9
-    else:
-        # A true racing line should leave the centerline somewhere.
-        assert offset_span > 0.2
+    corners = _detect_corners(track)
+    n = np.asarray(line["offset"])
+    s = np.asarray(line["s"])
+    for c in corners:
+        i = int(np.argmin(np.abs(s - c["s"])))
+        assert abs(float(n[i])) > 1.0, f"apex at s={c['s']:.0f} still on centerline"

@@ -104,6 +104,10 @@ def test_gui_session_hot_tires_flag_sets_t0_to_t_opt():
     assert np.isclose(cold.telemetry["t0_c"], 30.0)
     assert hot.telemetry["t0_c"] > 70.0
     assert hot.lap_time < cold.lap_time
+    assert cold.telemetry["standing_start"]
+    assert not hot.telemetry["standing_start"]
+    assert cold.profile["v"][0] < 0.5
+    assert hot.profile["v"][0] > 5.0
 
 
 def test_lap_time_residual_sign_is_sim_minus_published():

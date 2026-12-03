@@ -85,5 +85,6 @@ def run_session(spec: SessionSpec):
         mode=spec.mode,
         line_mode=spec.line_mode,
         weather=weather,
+        standing_start=not spec.hot_tires,
     ).run()
     return track, result

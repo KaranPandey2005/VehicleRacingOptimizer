@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from src.optimization.lap_time import segment_dt
+
 # Chainage on the OSM/TUM line (same stations as track_plot._SPA_TURN_RANGES).
 # S1: SF → Les Combes (end of Kemmel). S2: Les Combes → end of Stavelot.
 # S3: Blanchimont / Bus Stop → SF.
@@ -64,13 +66,10 @@ def sector_layout(track, length=None):
 
 def node_times(profile):
     """Sim time (s) when the car is at each profile sample. t[0] = 0."""
-    v = np.maximum(np.asarray(profile["v"], dtype=float), 0.1)
-    ds = np.asarray(profile["ds"], dtype=float)
-    inv = 1.0 / v
-    dt = 0.5 * (inv + np.roll(inv, -1)) * ds
-    t = np.empty(v.shape, dtype=float)
+    dt = segment_dt(profile)
+    t = np.empty(dt.shape, dtype=float)
     t[0] = 0.0
-    if v.size > 1:
+    if dt.size > 1:
         t[1:] = np.cumsum(dt[:-1])
     return t, float(np.sum(dt))
 
@@ -78,9 +77,8 @@ def node_times(profile):
 def sector_times(profile, sectors):
     """Elapsed time in each sector. Sum equals the closed-loop lap time."""
     s = np.asarray(profile["s"], dtype=float)
-    v = np.maximum(np.asarray(profile["v"], dtype=float), 0.1)
     ds = np.asarray(profile["ds"], dtype=float)
-    dt = 0.5 * (1.0 / v + 1.0 / np.roll(v, -1)) * ds
+    dt = segment_dt(profile)
     length = float(np.sum(ds))
     times = np.zeros(len(sectors), dtype=float)
     for i, si in enumerate(s):

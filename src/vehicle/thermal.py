@@ -207,10 +207,13 @@ class ThermalModel:
 
 def qss_with_thermal(track, vehicle, tire, thermal, line, safety_factor, rho,
                      t_amb_c, t0_c, grip_s=None, wear=0.0,
-                     t0_front=None, t0_rear=None, wraps=1):
+                     t0_front=None, t0_rear=None, wraps=1,
+                     standing_start=False):
     """
     Two-pass QSS: grip at the start state, then μ(T_surface(s)) from a
     3-zone heat march. Optional wear scales μ (stint). Stacked with wet grip_s.
+    standing_start uses an open-lap QSS (v=0 at s=0); the racing-line NLP
+    does not pass it.
 
     Returns (profile, thermal_dict) for the second pass. The racing-line
     optimizer scores this profile; Simulator may march further laps.
@@ -231,6 +234,7 @@ def qss_with_thermal(track, vehicle, tire, thermal, line, safety_factor, rho,
         track, vehicle, tire, line=line,
         safety_factor=safety_factor, rho=rho,
         u_scale=thermal.grip_scale(ts_f, ts_r) * g * wscale,
+        standing_start=standing_start,
     )
     metrics = safety_metrics(
         profile, track, vehicle, tire, rho=rho,
@@ -245,6 +249,7 @@ def qss_with_thermal(track, vehicle, tire, thermal, line, safety_factor, rho,
         track, vehicle, tire, line=line,
         safety_factor=safety_factor, rho=rho,
         u_scale=thermal.grip_scale(th["t_front"], th["t_rear"]) * g * wscale,
+        standing_start=standing_start,
     )
     profile["grip_s"] = g
     return profile, th

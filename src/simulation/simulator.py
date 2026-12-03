@@ -9,8 +9,9 @@ Attack is still minimum-time. Race/Safe leave grip and wall margin.
 Phase 6 weather: dry/damp scale tire grip uniformly; wet uses a spatial
 μ(s,n) (rubber + puddles in wet_line.py) instead of the 0.65 tire scalar.
 Air density comes from ambient temperature. Phase 10c is a 3-zone tire
-(surface grip) on a flying lap; n_laps>1 marches a stint on that frozen
-line. Track z(s) is used by QSS (grade and vertical curvature). Optional
+(surface grip) on a flying lap; standing_start=True is a grid launch
+(v=0 at s=0, no wrap). n_laps>1 marches a stint on that frozen line
+(lap 1 standing if requested, later laps flying). Track z(s) is used by QSS (grade and vertical curvature). Optional
 φ(s) is bank; Spa leaves it at 0.
 """
 
@@ -81,7 +82,8 @@ class SimulationResult:
             f"Peak tire T:     f {t.get('peak_t_front_c', 0.0):5.1f}°C / "
             f"r {t.get('peak_t_rear_c', 0.0):5.1f}°C\n"
             f"Tire T0:         {t.get('t0_c', 0.0):5.1f}°C"
-            f"  ({t.get('tire_start', 'track')})\n"
+            f"  ({t.get('tire_start', 'track')}"
+            f"{', standing start' if t.get('standing_start') else ''})\n"
             f"Wear index:      {t.get('wear_index', 0.0):6.4f}\n"
             f"Wall risk:       {t['wall_risk']:5.3f}   tire stress: {t['tire_stress']:5.3f}\n"
         )
@@ -90,7 +92,8 @@ class SimulationResult:
 class Simulator:
     def __init__(self, track, vehicle, tire: TireModel = None, mode: str = "attack",
                  line_mode: str = "centerline", weather: Weather = None,
-                 n_laps: int = 1, line=None, line_path: str = None):
+                 n_laps: int = 1, line=None, line_path: str = None,
+                 standing_start: bool = False):
         self.track = track
         self.vehicle = vehicle
         self.tire = tire or TireModel.from_vehicle(vehicle)
@@ -109,6 +112,7 @@ class Simulator:
         self.n_laps = max(int(n_laps), 1)
         self._line = line
         self._line_path = line_path
+        self.standing_start = bool(standing_start)
 
     def _effective_tire(self) -> TireModel:
         # Dry/damp: uniform weather scale on the tire. Wet: spatial map
@@ -159,10 +163,12 @@ class Simulator:
         for k in range(self.n_laps):
             # One wrap: T(s) starts at T0. A hidden extra wrap cooled F3 Spa
             # onto μ_floor for both hot and 30 °C, so lap time did not move.
+            # Standing is lap 1 only; later stint laps are flying.
             profile, thermal = qss_with_thermal(
                 self.track, self.vehicle, tire, self.thermal, line,
                 mode_cfg.u_max, rho, t_amb, t0, grip_s=grip_s,
                 wear=wear, t0_front=zone_f, t0_rear=zone_r, wraps=1,
+                standing_start=self.standing_start and k == 0,
             )
             lap_times.append(compute_lap_time(profile))
             wear += float(thermal["wear_index"])
@@ -217,6 +223,7 @@ class Simulator:
             "lap_times": list(lap_times),
             "t0_c": t0,
             "tire_start": str(self.weather.tire_start),
+            "standing_start": bool(profile.get("standing_start", False)),
         })
         objective = objective_cost(lap_time, metrics, mode_cfg)
         return SimulationResult(

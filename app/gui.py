@@ -290,8 +290,9 @@ class MainWindow(QMainWindow):
         self.hot_tires = QCheckBox("Hot tires (flying lap, T₀ = T_opt)")
         self.hot_tires.setChecked(True)
         self.hot_tires.setToolTip(
-            "On: 3-zone tires start at T_opt (flying lap). Off: start at "
-            "track temperature (30 °C). Same car/track/line. Does not retune μ."
+            "On: flying lap, tires start at T_opt. Off: standing start from "
+            "the grid at rest, tires at track temperature (30 °C). Not a "
+            "quali out-lap. Does not retune μ."
         )
         layout.addWidget(self.hot_tires)
 
