@@ -7,7 +7,8 @@ corridor plus geometry puddles — not a rain-intensity model.
 
 Placeholders are physically motivated in *direction* only — not measured
 for a real tire or circuit. Tire T0 is track_temp_c unless tire_start
-is "hot" (flying lap at T_opt).
+is "hot" or "blankets" (both start every zone at T_opt). Blankets are
+not a heater model; an out-lap is Simulator(out_lap=True).
 """
 
 from dataclasses import dataclass
@@ -41,7 +42,8 @@ class Weather:
     ambient_temp_c: float = 15.0
     track_temp_c: float = 30.0
     # "track": start every tire zone at track_temp_c (default; pytest / CLI).
-    # "hot": flying-lap start at ThermalModel.t_opt_c. Not a μ retune.
+    # "hot" / "blankets": start at ThermalModel.t_opt_c. Not a μ retune.
+    # Blankets are a T0, not a pit heater; out-lap is Simulator(out_lap).
     tire_start: str = "track"
 
     def grip_modifier(self) -> float:
@@ -50,7 +52,7 @@ class Weather:
     def start_temp_c(self, t_opt_c: float) -> float:
         """Surface/carcass/rim T0 for the 3-zone model."""
         kind = str(self.tire_start or "track").strip().lower()
-        if kind == "hot":
+        if kind in ("hot", "blankets"):
             return float(t_opt_c)
         return float(self.track_temp_c)
 

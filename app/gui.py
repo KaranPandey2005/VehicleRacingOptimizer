@@ -25,13 +25,13 @@ from matplotlib.figure import Figure
 from PySide6.QtCore import QThread, Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QMainWindow, QMessageBox, QPushButton, QSplitter, QTabWidget,
-    QTextEdit, QVBoxLayout, QWidget,
+    QLabel, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter,
+    QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from app.session import (
-    LINE_MODES, MODES, OUTPUT_DIR, TRACK_FACTORIES, WEATHER, SessionSpec,
-    get_track, run_session, slow_run_warning, vehicle_files,
+    LINE_MODES, MODES, OUTPUT_DIR, TRACKS_DIR, TRACK_FACTORIES, WEATHER,
+    SessionSpec, get_track, run_session, slow_run_warning, vehicle_files,
 )
 from src.simulation.results import save_run
 from src.visualization.track_plot import (
@@ -262,8 +262,9 @@ class MainWindow(QMainWindow):
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
         layout.addWidget(title)
         blurb = QLabel(
-            "Uses the same Simulator as the CLI. Optimized Spa is slow; "
-            "start with the rounded rectangle + centerline."
+            "Uses the same Simulator as the CLI. Load a meters centerline "
+            "CSV for your own loop. Optimized on a big file is slow; "
+            "start with centerline."
         )
         blurb.setWordWrap(True)
         layout.addWidget(blurb)
@@ -273,7 +274,19 @@ class MainWindow(QMainWindow):
         for name, path in self._vehicles:
             self.vehicle_box.addItem(name, path)
         self.track_box = QComboBox()
-        self.track_box.addItems(list(TRACK_FACTORIES))
+        for name in TRACK_FACTORIES:
+            self.track_box.addItem(name, "")
+        self.load_csv_btn = QPushButton("Load CSV…")
+        self.load_csv_btn.setToolTip(
+            "TUM-style meters centerline: x_m, y_m[, width_right, width_left[, z_m]]. "
+            "Not lat/lon or GPX. Missing width → 12 m. φ = 0. "
+            "Then pick centerline / shaped / optimized as usual."
+        )
+        track_row = QWidget()
+        track_layout = QHBoxLayout(track_row)
+        track_layout.setContentsMargins(0, 0, 0, 0)
+        track_layout.addWidget(self.track_box, 1)
+        track_layout.addWidget(self.load_csv_btn)
         self.mode_box = QComboBox()
         self.mode_box.addItems(MODES)
         self.line_box = QComboBox()
@@ -281,20 +294,40 @@ class MainWindow(QMainWindow):
         self.weather_box = QComboBox()
         self.weather_box.addItems(WEATHER)
         form.addRow("Vehicle", self.vehicle_box)
-        form.addRow("Track", self.track_box)
+        form.addRow("Track", track_row)
         form.addRow("Mode", self.mode_box)
         form.addRow("Line", self.line_box)
         form.addRow("Weather", self.weather_box)
+        self.laps_spin = QSpinBox()
+        self.laps_spin.setRange(1, 20)
+        self.laps_spin.setValue(1)
+        self.laps_spin.setToolTip(
+            "Laps on the frozen racing line. More than one is a stint "
+            "(tires can warm, then wear). Replay Loop is still the last "
+            "recorded lap."
+        )
+        form.addRow("Laps", self.laps_spin)
         layout.addLayout(form)
 
         self.hot_tires = QCheckBox("Hot tires (flying lap, T₀ = T_opt)")
         self.hot_tires.setChecked(True)
         self.hot_tires.setToolTip(
             "On: flying lap, tires start at T_opt. Off: standing start from "
-            "the grid at rest, tires at track temperature (30 °C). Not a "
-            "quali out-lap. Does not retune μ."
+            "the grid at rest, tires at track temperature (30 °C). Out-lap "
+            "overrides this (blankets, flying prep). Does not retune μ."
         )
         layout.addWidget(self.hot_tires)
+
+        self.out_lap = QCheckBox("Quali out-lap (blankets → prep → timed)")
+        self.out_lap.setChecked(False)
+        self.out_lap.setToolTip(
+            "On: tires start at T_opt (blankets), lap 1 is a slower flying "
+            "prep on the same line (u = 0.65), then a flying timed lap. "
+            "Laps = 1 becomes out-lap + timed. Replay is the last/timed lap. "
+            "Not a pit exit. Does not retune μ."
+        )
+        self.out_lap.toggled.connect(self._on_out_lap_toggled)
+        layout.addWidget(self.out_lap)
 
         self.hint = QLabel("")
         self.hint.setWordWrap(True)
@@ -335,8 +368,9 @@ class MainWindow(QMainWindow):
         note.setStyleSheet("color: #555; font-size: 11px;")
         layout.addWidget(note)
 
-        self.track_box.currentTextChanged.connect(self._on_selection_changed)
+        self.track_box.currentIndexChanged.connect(self._on_selection_changed)
         self.line_box.currentTextChanged.connect(self._on_selection_changed)
+        self.load_csv_btn.clicked.connect(self._load_track_csv)
         self.run_btn.clicked.connect(self._run)
         self.save_btn.clicked.connect(self._save_plots)
         self.ref_btn.clicked.connect(self._load_reference)
@@ -391,16 +425,64 @@ class MainWindow(QMainWindow):
             line_mode=self.line_box.currentText(),
             weather=self.weather_box.currentText(),
             hot_tires=self.hot_tires.isChecked(),
+            n_laps=int(self.laps_spin.value()),
+            out_lap=self.out_lap.isChecked(),
+            track_csv=str(self.track_box.currentData() or ""),
         )
 
+    def _add_csv_track(self, path: str) -> bool:
+        path = os.path.abspath(path)
+        try:
+            get_track("", track_csv=path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not load CSV", str(exc))
+            return False
+        for i in range(self.track_box.count()):
+            if self.track_box.itemData(i) == path:
+                self.track_box.setCurrentIndex(i)
+                return True
+        self.track_box.addItem(os.path.basename(path), path)
+        self.track_box.setCurrentIndex(self.track_box.count() - 1)
+        return True
+
+    def _load_track_csv(self):
+        start = TRACKS_DIR if os.path.isdir(TRACKS_DIR) else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Load centerline CSV (meters x, y)",
+            start,
+            "CSV (*.csv);;All files (*)",
+        )
+        if path:
+            self._add_csv_track(path)
+
+    def _on_out_lap_toggled(self, on):
+        if on:
+            self.hot_tires.setChecked(True)
+            self.hot_tires.setEnabled(False)
+        else:
+            self.hot_tires.setEnabled(True)
+
     def _on_selection_changed(self, *_args):
-        warn = slow_run_warning(self.track_box.currentText(), self.line_box.currentText())
+        spec = self._spec()
+        warn = slow_run_warning(
+            spec.track_key, spec.line_mode, track_csv=spec.track_csv,
+        )
         self.hint.setText(warn)
         if self._last_result is None:
             self._draw_track_preview()
 
     def _draw_track_preview(self):
-        track = get_track(self.track_box.currentText())
+        spec = self._spec()
+        try:
+            track = get_track(spec.track_key, track_csv=spec.track_csv)
+        except Exception as exc:
+            self.speed_fig.clear()
+            ax = self.speed_fig.add_subplot(111)
+            ax.text(0.5, 0.5, f"Could not load track:\n{exc}", ha="center", va="center")
+            ax.set_axis_off()
+            self.speed_canvas.draw_idle()
+            return
         self.speed_fig.clear()
         ax = self.speed_fig.add_subplot(111)
         plot_track(track, ax=ax)

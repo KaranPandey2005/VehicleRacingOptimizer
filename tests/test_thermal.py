@@ -105,16 +105,45 @@ def test_n_laps_one_matches_default_run():
     assert len(a.lap_times) == 1
 
 
-def test_three_lap_attack_last_slower_and_deterministic():
+def test_cold_five_lap_attack_warms_and_some_lap_faster():
+    """30 °C start: mean Ts rises toward T_opt; an early lap can be faster."""
     track = default_track()
     vehicle = Vehicle()
-    r1 = Simulator(track, vehicle, mode="attack", n_laps=3).run()
-    r2 = Simulator(track, vehicle, mode="attack", n_laps=3).run()
-    assert len(r1.lap_times) == 3
-    assert r1.lap_times[-1] > r1.lap_times[0]
-    assert r1.telemetry["wear_index"] > Simulator(
-        track, vehicle, mode="attack", n_laps=1,
-    ).run().telemetry["wear_index"]
-    assert np.isclose(r1.lap_time, r2.lap_time)
-    assert np.isclose(r1.telemetry["wear_index"], r2.telemetry["wear_index"])
-    assert np.allclose(r1.lap_times, r2.lap_times)
+    weather = Weather(
+        condition=Condition.DRY, tire_start="track",
+        track_temp_c=30.0, ambient_temp_c=15.0,
+    )
+    first = Simulator(
+        track, vehicle, mode="attack", weather=weather, n_laps=1,
+    ).run()
+    stint = Simulator(
+        track, vehicle, mode="attack", weather=weather, n_laps=5,
+    ).run()
+    again = Simulator(
+        track, vehicle, mode="attack", weather=weather, n_laps=5,
+    ).run()
+    t_opt = ThermalModel.from_vehicle(vehicle).t_opt_c
+    mean_last = stint.telemetry["mean_t_front_c"]
+    mean_first = first.telemetry["mean_t_front_c"]
+    assert len(stint.lap_times) == 5
+    assert mean_last > 30.0
+    assert mean_last > mean_first
+    assert abs(mean_last - t_opt) < abs(mean_first - t_opt)
+    assert any(t < stint.lap_times[0] for t in stint.lap_times[1:])
+    assert stint.telemetry["wear_index"] > first.telemetry["wear_index"]
+    assert np.isclose(stint.lap_time, again.lap_time)
+    assert np.isclose(stint.telemetry["wear_index"], again.telemetry["wear_index"])
+    assert np.allclose(stint.lap_times, again.lap_times)
+
+
+def test_hot_three_lap_stays_above_track_temp():
+    track = default_track()
+    vehicle = Vehicle()
+    weather = Weather(
+        condition=Condition.DRY, tire_start="hot",
+        track_temp_c=30.0, ambient_temp_c=15.0,
+    )
+    r = Simulator(track, vehicle, mode="attack", weather=weather, n_laps=3).run()
+    assert r.telemetry["t0_c"] > 70.0
+    assert r.telemetry["mean_t_front_c"] > 45.0
+    assert r.telemetry["mean_t_front_c"] > float(weather.track_temp_c)

@@ -53,13 +53,13 @@ def _as_zone_start(t0):
 class ThermalModel:
     mass_kg: float = 8.0          # total rubber+carcass+rim per axle (kg)
     cp: float = 1500.0            # J / (kg K)
-    k_heat: float = 0.04          # surface generation; sized so Ts stays near T_opt
-    h0: float = 40.0              # W/K, surface still-air cooling
-    hv: float = 3.0               # W/K per (m/s), surface
+    k_heat: float = 0.04          # placeholder generation (not a fitted compound)
+    h0: float = 12.0              # W/K; mild so a cold stint warms, not crashes to T_amb
+    hv: float = 0.8               # W/K per (m/s); strong hv made QSS cool on a real lap
     t_opt_c: float = 80.0         # peak-grip surface temperature
     t_width_c: float = 40.0       # |ΔT| where grip is ~0.70 before the floor
     mu_floor: float = 0.70
-    k_wear: float = 5.0e-8        # W ~ few % grip drop per Attack rectangle lap
+    k_wear: float = 5.0e-9        # W ~ few % grip drop per Attack rectangle lap
     k_sc: float = 22.0            # W/K surface ↔ carcass
     k_cr: float = 12.0            # W/K carcass ↔ rim
     h_rim: float = 6.0            # W/K rim → air

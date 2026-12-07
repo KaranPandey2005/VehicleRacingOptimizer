@@ -35,9 +35,18 @@ def test_spa_optimized_line_is_not_slower_than_centerline():
     vehicle = Vehicle()
     tire = TireModel(mu=vehicle.tire_mu)
     line = optimized_racing_line(track, vehicle, tire, verbose=True)
-    assert line["fine_lap_time"] <= line["centerline_lap_time"] + 0.05
-    if not line.get("used_fallback"):
-        assert float(np.max(np.abs(line["offset"]))) > 0.2
+    assert not line.get("used_fallback")
+    assert line["fine_lap_time"] < line["centerline_lap_time"] - 0.5
+    n = np.asarray(line["offset"])
+    s = np.asarray(line["s"])
+    assert float(np.max(np.abs(n))) > 2.0
+    corners = _detect_corners(track)
+    n_cut = 0
+    for c in corners:
+        i = int(np.argmin(np.abs(s - c["s"])))
+        if abs(float(n[i])) > 1.0:
+            n_cut += 1
+    assert n_cut >= 8, f"only {n_cut} Spa apexes left the middle"
 
 
 def test_optimized_line_stays_in_bounds():

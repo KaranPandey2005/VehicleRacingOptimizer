@@ -12,10 +12,10 @@ above the road. A ~12 m wrap-Gaussian on small tracks drops rectangle kmax
 below the road; 2 m left the spikes in and the search threw the line away.
 
 Every curvature peak is a decision corner. Greedy starts from a wide
-out-in-out (not n=0). On a tiny track, if that line already beats the
-middle, skip the 4×4 thermal grid and IPOPT finite-diff (minutes → seconds).
-CasADi still polishes when the search is close. The centerline is only
-kept if it still wins.
+out-in-out (not n=0). If that line already beats the middle, skip the
+thermal grid and IPOPT finite-diff (Spa minutes → one extra QSS).
+CasADi still polishes small tracks when the search is close. The
+centerline is only kept if it still wins.
 
 Each QSS cost eval is thermally consistent (QSS at T0 → 3-zone T(s) →
 QSS with μ(T_surface)). That makes Spa optimized slower than a cold-start
@@ -163,10 +163,16 @@ def _offset_from_z(track, z, corners, apex_shift=0.0):
         knots_n.extend([-sgn * n_out, sgn * n_in, -sgn * n_out])
     offset = _half_cosine_periodic(track.s, knots_s, knots_n, track.length)
     ds = float(np.median(np.diff(track.s))) if len(track.s) > 1 else 1.0
-    # ~12 m kills knot κ spikes on the rectangle (kmax 0.045 vs road 0.05)
-    # and the out-in-out beats the centerline. Lighter on a real circuit so
-    # 30 m chicanes are not blended into one bump.
-    sigma_m = 12.0 if len(corners) <= 8 else 4.0
+    # Half-cosine is only C1; Frenet κ uses n_ss so knot kinks spike |κ|
+    # above the road. ~12 m wrap-Gaussian on small tracks (rectangle).
+    # Spa: 4 m left the spikes in and greedy threw the line away. ~0.5 of
+    # median transition (~22 m) drops kmax under the road and a full-width
+    # out-in-out beats the OSM centerline. Do not go back to 150 m blends.
+    if len(corners) <= 8:
+        sigma_m = 12.0
+    else:
+        med = float(np.median([float(c["trans"]) for c in corners]))
+        sigma_m = float(np.clip(0.50 * med, 16.0, 24.0))
     sigma = max(sigma_m / max(ds, 0.5), 1.0)
     return gaussian_filter1d(offset, sigma=sigma, mode="wrap")
 
@@ -385,6 +391,11 @@ def optimized_racing_line(track, vehicle, tire, safety_factor=1.0,
     center["n_corners"] = len(corners)
 
     apex_shift = apex_bias_m(vehicle)
+    # F3 late-apex bias clips to 20 m, which is longer than Spa's tightest
+    # transition and dumps the cut off the peak (wide line slower than
+    # centerline → hours of greedy). Keep the shift inside the corner.
+    min_tr = min(float(c["trans"]) for c in corners)
+    apex_shift = float(np.clip(apex_shift, -0.25 * min_tr, 0.25 * min_tr))
     n_z = 2 * len(corners)
     if verbose:
         z_note = ""
@@ -402,10 +413,10 @@ def optimized_racing_line(track, vehicle, tire, safety_factor=1.0,
             apex_shift, rho=rho, driving_mode=driving_mode,
             thermal=thermal, t_amb_c=t_amb_c, t0_c=t0_c, grip_s=grip_s,
         )
-        # Rectangle: a full-width out-in-out is already faster than the
-        # middle. The 4×4 thermal grid is ~1–2 min; IPOPT FD is tens of
-        # minutes. Only search if that line did not already win.
-        already_fast = len(corners) <= 8 and t_g < t_cen - 0.20
+        # Rectangle and Spa: a full-width out-in-out with enough n_ss
+        # smoothing can already beat the middle. Spa greedy is 27×2×2
+        # thermal QSS (tens of minutes). Skip it when the wide line wins.
+        already_fast = t_g < t_cen - 0.20
         if already_fast:
             if verbose:
                 print(
