@@ -42,6 +42,7 @@ from src.visualization.lap_replay import (
     draw_replay_static, draw_speedometer, interpolate_playback,
     playback_clock, sector_layout, sector_times,
 )
+from src.visualization.driver_hud import sector_compare_rows
 from src.validation.correlate import (
     compare_speed, load_speed_csv, load_target, plot_speed_correlation,
 )
@@ -60,6 +61,7 @@ class LapReplayPanel(QWidget):
         self._result = None
         self._sectors = []
         self._sector_dt = []
+        self._ghost = None
         self._lap = 0.0
         self._vmax = 250.0
         self._sim_t = 0.0
@@ -129,10 +131,11 @@ class LapReplayPanel(QWidget):
         self._playing = False
         self._timer.stop()
 
-    def set_result(self, track, result):
+    def set_result(self, track, result, ghost=None):
         self.stop()
         self._track = track
         self._result = result
+        self._ghost = ghost
         length = float(np.sum(result.profile["ds"]))
         self._sectors = sector_layout(track, length=length)
         self._sector_dt, self._lap = sector_times(result.profile, self._sectors)
@@ -157,6 +160,13 @@ class LapReplayPanel(QWidget):
         self._render_hud(st)
         self.stateChanged.emit(st)
         self.play()
+
+    def set_ghost(self, ghost):
+        self._ghost = ghost
+        if self._result is None:
+            return
+        st = interpolate_playback(self._result.profile, self._sim_t)
+        self._render_hud(st)
 
     def play(self):
         if self._result is None:
@@ -200,12 +210,21 @@ class LapReplayPanel(QWidget):
 
     def _render_hud(self, st):
         shown, tq = playback_clock(self._sectors, self._sector_dt, st["t"], self._lap)
+        rows = sector_compare_rows(
+            self._result, self._ghost, self._track, t_query=st["t"],
+        )
+        split_rows = rows[:-1] if rows else []
         bits = []
-        for sec, val in zip(self._sectors, shown):
+        for i, (sec, val) in enumerate(zip(self._sectors, shown)):
+            name = sec["name"]
             if val is None:
-                bits.append(f"{sec['name']}:  —.——")
+                bits.append(f"{name}:  —.——")
+                continue
+            delta = split_rows[i]["delta"] if i < len(split_rows) else None
+            if delta is None:
+                bits.append(f"{name}:  {val:6.2f} s")
             else:
-                bits.append(f"{sec['name']}:  {val:6.2f} s")
+                bits.append(f"{name}:  {val:6.2f} ({delta:+.2f})")
         bits.append(f"Lap:  {tq:7.2f} / {self._lap:.2f} s")
         bits.append(f"{st['v_kmh']:5.0f} km/h")
         self.hud.setText("   ·   ".join(bits))
@@ -336,8 +355,8 @@ class MainWindow(QMainWindow):
 
         corner_hint = QLabel(
             "After a run, Lap replay plays the car at QSS speed with a "
-            "speedometer and sector times. Open HUD for a coach overlay "
-            "(line, estimated tires, Δ vs last lap). Corners zooms a Spa "
+            "speedometer and sector times vs last lap. Open HUD for a coach "
+            "overlay (line, estimated tires, sector table vs last lap). Corners zooms a Spa "
             "turn (Eau Rouge, Pouhon, …) vs the centerline."
         )
         corner_hint.setWordWrap(True)
@@ -530,7 +549,7 @@ class MainWindow(QMainWindow):
             f"  ·  saved run #{run_id}"
         )
         self._draw_result(track, result)
-        self.replay.set_result(track, result)
+        self.replay.set_result(track, result, ghost=self._ghost_result)
         self._load_corners(track, result)
         if self._hud is not None and self._hud.isVisible():
             self._hud.set_live(track, result, self._ghost_result)
@@ -553,6 +572,7 @@ class MainWindow(QMainWindow):
         self._ghost_result = self._last_result
         if self._hud is not None:
             self._hud.set_ghost(self._ghost_result)
+        self.replay.set_ghost(self._ghost_result)
 
     def _push_hud_state(self, st):
         if self._hud is not None and self._hud.isVisible():

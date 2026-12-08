@@ -5,8 +5,8 @@ from src.track.track import Track
 from src.vehicle.vehicle import Vehicle
 from src.simulation.simulator import Simulator
 from src.visualization.driver_hud import (
-    driver_view_frame, format_delta, ghost_delta, project_from_car,
-    sample_at_s, time_at_s,
+    driver_view_frame, format_delta, format_sector_table, ghost_delta,
+    project_from_car, sample_at_s, sector_compare_rows, time_at_s,
 )
 
 
@@ -80,6 +80,54 @@ def test_driver_right_is_positive_screen_u():
     assert u[0] > 0.0
 
 
+def test_sector_compare_vs_self_is_near_zero():
+    track = default_track()
+    result = Simulator(track, Vehicle(), mode="attack").run()
+    rows = sector_compare_rows(result, result, track)
+    assert len(rows) == 5
+    assert rows[-1]["name"] == "Lap"
+    for row in rows:
+        assert row["complete"]
+        assert abs(row["delta"]) < 1e-6
+        assert row["live"] is not None
+        assert row["ghost"] is not None
+    assert np.isclose(rows[-1]["live"], result.lap_time, atol=1e-6)
+    blob = format_sector_table(rows)
+    assert "S1" in blob
+    assert "Lap" in blob
+
+
+def test_sector_compare_slower_mode_is_positive():
+    track = default_track()
+    vehicle = Vehicle()
+    attack = Simulator(track, vehicle, mode="attack").run()
+    safe = Simulator(track, vehicle, mode="safe").run()
+    rows = sector_compare_rows(safe, attack, track)
+    assert rows[-1]["delta"] > 0.2
+    assert all(r["delta"] is None or r["delta"] > -0.05 for r in rows)
+    assert any(r["name"].startswith("S") and r["delta"] > 0.05 for r in rows[:-1])
+
+
+def test_sector_compare_other_track_has_no_ghost_column():
+    track = default_track()
+    result = Simulator(track, Vehicle(), mode="attack").run()
+    other = replace(result, track_name="elsewhere")
+    rows = sector_compare_rows(result, other, track)
+    assert all(r["ghost"] is None and r["delta"] is None for r in rows)
+    assert rows[0]["live"] is not None
+
+
+def test_sector_compare_mid_lap_hides_later_delta():
+    track = default_track()
+    result = Simulator(track, Vehicle(), mode="attack").run()
+    rows = sector_compare_rows(result, result, track, t_query=1.0)
+    assert rows[0]["live"] is not None
+    assert rows[0]["delta"] is None or rows[0]["complete"]
+    assert rows[-1]["name"] == "Lap"
+    assert rows[-1]["delta"] is None
+    assert not rows[-1]["complete"]
+
+
 def test_driver_view_has_a_finite_line_ahead():
     result = _lap()
     track = default_track()
@@ -93,3 +141,23 @@ def test_driver_view_has_a_finite_line_ahead():
     assert np.isfinite(frame["line_u"]).sum() > 10
     assert np.isfinite(frame["left_u"]).sum() > 10
     assert np.nanmin(frame["line_v"]) < 0.0
+
+
+def test_hud_dialog_shows_sector_table_vs_ghost():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app.hud import DriverHudDialog
+
+    track = default_track()
+    vehicle = Vehicle()
+    attack = Simulator(track, vehicle, mode="attack").run()
+    safe = Simulator(track, vehicle, mode="safe").run()
+    app = QApplication.instance() or QApplication([])
+    hud = DriverHudDialog()
+    hud.set_live(track, safe, attack)
+    text = hud.sector_lbl.text()
+    assert "S1" in text
+    assert "last" in text
+    assert "Lap" in text
+    hud.close()

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from src.visualization.lap_replay import node_times
+from src.visualization.lap_replay import (
+    node_times, playback_clock, sector_layout, sector_times,
+)
 
 _SAMPLE_KEYS = (
     "n_fl", "n_fr", "n_rl", "n_rr",
@@ -77,6 +79,90 @@ def format_delta(dt):
     if dt is None or not np.isfinite(dt):
         return "—"
     return f"{dt:+.2f} s"
+
+
+def _same_track(live, ghost):
+    if live is None or ghost is None:
+        return False
+    return str(getattr(live, "track_name", "")) == str(getattr(ghost, "track_name", ""))
+
+
+def sector_compare_rows(live, ghost, track, t_query=None):
+    """
+    Live vs ghost sector splits on the same track.
+
+    Each row is name, live, ghost, delta, complete (floats or None).
+    The last row is the lap. Δ is live − ghost (negative = ahead).
+    Δ is only set for completed sectors. No ghost / other track → ghost
+    and delta are None. t_query None (or ≤ 0) shows the finished lap.
+    """
+    if live is None or track is None:
+        return []
+    ds = np.asarray(live.profile["ds"], dtype=float)
+    length = float(np.sum(ds)) if ds.size else float(getattr(track, "length", 1.0))
+    sectors = sector_layout(track, length=length)
+    live_dt, live_lap = sector_times(live.profile, sectors)
+    ghost_dt = ghost_lap = None
+    if _same_track(live, ghost):
+        ghost_dt, ghost_lap = sector_times(ghost.profile, sectors)
+        if len(ghost_dt) != len(live_dt):
+            ghost_dt = ghost_lap = None
+
+    if t_query is None or float(t_query) <= 1e-9:
+        shown = list(live_dt)
+        complete = [True] * len(live_dt)
+    else:
+        shown, _ = playback_clock(sectors, live_dt, t_query, live_lap)
+        complete = [
+            (shown[i] is not None) and abs(shown[i] - live_dt[i]) <= 1e-6
+            for i in range(len(live_dt))
+        ]
+
+    rows = []
+    for i, sec in enumerate(sectors):
+        live_t = shown[i]
+        ghost_t = None if ghost_dt is None else float(ghost_dt[i])
+        delta = None
+        if complete[i] and live_t is not None and ghost_t is not None:
+            delta = float(live_t) - ghost_t
+        rows.append({
+            "name": sec["name"].split()[0],
+            "live": None if live_t is None else float(live_t),
+            "ghost": ghost_t,
+            "delta": delta,
+            "complete": bool(complete[i]),
+        })
+    live_shown_lap = live_lap
+    if t_query is not None and float(t_query) > 1e-9:
+        live_shown_lap = min(float(t_query), live_lap)
+    lap_complete = t_query is None or float(t_query) <= 1e-9 or float(t_query) >= live_lap - 1e-6
+    lap_delta = None
+    if lap_complete and ghost_lap is not None:
+        lap_delta = float(live_lap) - float(ghost_lap)
+    rows.append({
+        "name": "Lap",
+        "live": float(live_shown_lap),
+        "ghost": None if ghost_lap is None else float(ghost_lap),
+        "delta": lap_delta,
+        "complete": lap_complete,
+    })
+    return rows
+
+
+def format_sector_table(rows):
+    """Monospace HUD block: live / last / Δ."""
+    if not rows:
+        return "No sectors."
+    lines = [f"{'':<4} {'live':>7} {'last':>7} {'Δ':>7}"]
+    for row in rows:
+        live = "   —  " if row["live"] is None else f"{row['live']:7.2f}"
+        ghost = "   —  " if row["ghost"] is None else f"{row['ghost']:7.2f}"
+        if row["delta"] is None:
+            delta = "     —"
+        else:
+            delta = f"{row['delta']:+7.2f}"
+        lines.append(f"{row['name']:<4} {live} {ghost} {delta}")
+    return "\n".join(lines)
 
 
 def path_heading(x, y):

@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 from src.visualization.driver_hud import (
-    driver_view_frame, format_delta, ghost_delta, sample_at_s,
+    driver_view_frame, format_delta, format_sector_table, ghost_delta,
+    sample_at_s, sector_compare_rows,
 )
 from src.visualization.lap_replay import interpolate_playback
 
@@ -99,7 +100,7 @@ class DriverHudDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Driver HUD  ·  sim coach")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        self.resize(480, 720)
+        self.resize(480, 820)
         self._track = None
         self._result = None
         self._ghost = None
@@ -135,6 +136,14 @@ class DriverHudDialog(QDialog):
         self.speed_lbl.setStyleSheet("font-size: 22px; font-family: Menlo;")
         layout.addWidget(self.speed_lbl)
 
+        self.sector_lbl = QLabel("No sectors.")
+        self.sector_lbl.setAlignment(Qt.AlignLeft)
+        self.sector_lbl.setStyleSheet(
+            "font-size: 13px; font-family: Menlo; color: #ddd; background: #1a1a1a; "
+            "padding: 8px;"
+        )
+        layout.addWidget(self.sector_lbl)
+
         self.fig = Figure(figsize=(4.6, 3.2), facecolor="#111")
         self.canvas = FigureCanvas(self.fig)
         self.canvas.setStyleSheet("background: #111;")
@@ -145,7 +154,7 @@ class DriverHudDialog(QDialog):
 
         note = QLabel(
             "Forward view of the optimized line (not a 3D game, not in-car). "
-            "Ghost is the previous lap on this track. Not TPMS, not driving advice."
+            "Sectors vs last lap (ghost) on this track. Not TPMS, not driving advice."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #888; font-size: 11px;")
@@ -205,6 +214,11 @@ class DriverHudDialog(QDialog):
             self.lap_lbl.setText(
                 f"Lap  {live_lap:.2f} s   vs ghost  {float(self._ghost.lap_time):.2f} s"
             )
+        tq = live_t
+        rows = sector_compare_rows(
+            self._result, self._ghost, self._track, t_query=tq,
+        )
+        self.sector_lbl.setText(format_sector_table(rows))
 
     def _draw_view(self):
         self.fig.clear()
