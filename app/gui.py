@@ -25,7 +25,8 @@ from matplotlib.figure import Figure
 from PySide6.QtCore import QThread, Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter,
+    QLabel, QMainWindow, QMessageBox, QPushButton, QDoubleSpinBox, QSpinBox,
+    QSplitter,
     QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -259,6 +260,7 @@ class MainWindow(QMainWindow):
         self._corner_idx = []
         self._vehicles = vehicle_files()
         self._ref_trace = None
+        self._csv_widths = {}
 
         root = QSplitter(Qt.Horizontal)
         self.setCentralWidget(root)
@@ -298,7 +300,7 @@ class MainWindow(QMainWindow):
         self.load_csv_btn = QPushButton("Load CSV…")
         self.load_csv_btn.setToolTip(
             "TUM-style meters centerline: x_m, y_m[, width_right, width_left[, z_m]]. "
-            "Not lat/lon or GPX. Missing width → 12 m. φ = 0. "
+            "Not lat/lon or GPX. Set Width for x,y-only files (default 12 m). φ = 0. "
             "Then pick centerline / shaped / optimized as usual."
         )
         track_row = QWidget()
@@ -326,6 +328,18 @@ class MainWindow(QMainWindow):
             "recorded lap."
         )
         form.addRow("Laps", self.laps_spin)
+        self.width_spin = QDoubleSpinBox()
+        self.width_spin.setRange(4.0, 30.0)
+        self.width_spin.setDecimals(1)
+        self.width_spin.setSingleStep(0.5)
+        self.width_spin.setValue(12.0)
+        self.width_spin.setSuffix(" m")
+        self.width_spin.setToolTip(
+            "Ribbon width for an imported CSV. File left/right columns start "
+            "at their mean sum; x,y-only starts at 12 m. Factory tracks "
+            "keep their own width. φ = 0."
+        )
+        form.addRow("Width", self.width_spin)
         layout.addLayout(form)
 
         self.hot_tires = QCheckBox("Hot tires (flying lap, T₀ = T_opt)")
@@ -389,6 +403,7 @@ class MainWindow(QMainWindow):
 
         self.track_box.currentIndexChanged.connect(self._on_selection_changed)
         self.line_box.currentTextChanged.connect(self._on_selection_changed)
+        self.width_spin.valueChanged.connect(self._on_width_changed)
         self.load_csv_btn.clicked.connect(self._load_track_csv)
         self.run_btn.clicked.connect(self._run)
         self.save_btn.clicked.connect(self._save_plots)
@@ -447,15 +462,20 @@ class MainWindow(QMainWindow):
             n_laps=int(self.laps_spin.value()),
             out_lap=self.out_lap.isChecked(),
             track_csv=str(self.track_box.currentData() or ""),
+            track_width=(
+                float(self.width_spin.value())
+                if self.track_box.currentData() else None
+            ),
         )
 
     def _add_csv_track(self, path: str) -> bool:
         path = os.path.abspath(path)
         try:
-            get_track("", track_csv=path)
+            track = get_track("", track_csv=path)
         except Exception as exc:
             QMessageBox.warning(self, "Could not load CSV", str(exc))
             return False
+        self._csv_widths.setdefault(path, float(track.width))
         for i in range(self.track_box.count()):
             if self.track_box.itemData(i) == path:
                 self.track_box.setCurrentIndex(i)
@@ -482,7 +502,36 @@ class MainWindow(QMainWindow):
         else:
             self.hot_tires.setEnabled(True)
 
+    def _sync_width_spin(self):
+        csv = str(self.track_box.currentData() or "")
+        self.width_spin.blockSignals(True)
+        if not csv:
+            try:
+                track = get_track(self.track_box.currentText())
+                self.width_spin.setValue(float(track.width))
+            except Exception:
+                self.width_spin.setValue(12.0)
+            self.width_spin.setEnabled(False)
+        else:
+            if csv not in self._csv_widths:
+                try:
+                    track = get_track("", track_csv=csv)
+                    self._csv_widths[csv] = float(track.width)
+                except Exception:
+                    self._csv_widths[csv] = 12.0
+            self.width_spin.setValue(float(self._csv_widths[csv]))
+            self.width_spin.setEnabled(True)
+        self.width_spin.blockSignals(False)
+
+    def _on_width_changed(self, value):
+        csv = str(self.track_box.currentData() or "")
+        if csv:
+            self._csv_widths[csv] = float(value)
+            if self._last_result is None:
+                self._draw_track_preview()
+
     def _on_selection_changed(self, *_args):
+        self._sync_width_spin()
         spec = self._spec()
         warn = slow_run_warning(
             spec.track_key, spec.line_mode, track_csv=spec.track_csv,
@@ -494,7 +543,10 @@ class MainWindow(QMainWindow):
     def _draw_track_preview(self):
         spec = self._spec()
         try:
-            track = get_track(spec.track_key, track_csv=spec.track_csv)
+            track = get_track(
+                spec.track_key, track_csv=spec.track_csv,
+                track_width=spec.track_width,
+            )
         except Exception as exc:
             self.speed_fig.clear()
             ax = self.speed_fig.add_subplot(111)

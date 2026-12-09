@@ -111,7 +111,8 @@ class Track:
                             smooth_window=51, name="track"):
         """
         Load a TUM-style centerline CSV: x_m, y_m[, w_tr_right_m, w_tr_left_m[, z_m]].
-        If width is None and the file has width columns, uses their mean sum.
+        If width is None and the file has width columns, uses their mean sum;
+        x,y-only files default to 12 m. A passed width overrides the file.
         Optional z_m is height along the centerline. No bank column (φ = 0).
         """
         arr = np.loadtxt(path, delimiter=",", comments="#")
@@ -123,6 +124,8 @@ class Track:
                 width = float(np.mean(arr[:, 2] + arr[:, 3]))
             else:
                 width = 12.0
+        else:
+            width = float(width)
         z = arr[:, 4] if arr.shape[1] >= 5 else None
         return cls.from_xy(x, y, width=width, ds=ds, closed=closed,
                            smooth_window=smooth_window, name=name, z=z)
@@ -168,6 +171,16 @@ class Track:
         return Track(
             self.s, self.x, self.y, self.heading, self.curvature, self.width,
             name=name or self.name, z=z, phi=self.phi,
+        )
+
+    def with_width(self, width, name=None):
+        """Constant ribbon width (m). Recomputes left/right bounds. φ unchanged."""
+        w = float(width)
+        if w < 4.0:
+            raise ValueError("track width must be at least 4 m")
+        return Track(
+            self.s, self.x, self.y, self.heading, self.curvature, w,
+            name=name or self.name, z=self.z, phi=self.phi,
         )
 
     def with_hill(self, s_center, width, height, name=None):

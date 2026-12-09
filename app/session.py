@@ -46,23 +46,42 @@ def vehicle_files():
     return out
 
 
-def load_centerline_csv(path: str, ds: float = IMPORT_DS_M) -> Track:
+def _clip_import_width(width):
+    if width is None or width == "":
+        return None
+    w = float(width)
+    if w < 4.0:
+        w = 4.0
+    if w > 30.0:
+        w = 30.0
+    return w
+
+
+def load_centerline_csv(path: str, ds: float = IMPORT_DS_M, width=None) -> Track:
     """TUM-style meters CSV → Track. φ = 0. Not GPX / lat-lon."""
     path = os.path.abspath(path)
     if not os.path.isfile(path):
         raise FileNotFoundError(f"No centerline CSV at {path}")
     name = os.path.splitext(os.path.basename(path))[0]
-    return Track.from_centerline_csv(path, ds=float(ds), name=name)
+    w = _clip_import_width(width)
+    return Track.from_centerline_csv(path, ds=float(ds), name=name, width=w)
 
 
-def get_track(track_key: str, track_csv: str = "") -> Track:
+def get_track(track_key: str, track_csv: str = "", track_width=None) -> Track:
     csv = (track_csv or "").strip()
     if csv:
         path = os.path.abspath(csv)
-        cache_key = "csv:" + path
-        if cache_key not in _track_cache:
-            _track_cache[cache_key] = load_centerline_csv(path)
-        return _track_cache[cache_key]
+        base_key = "csv:" + path
+        if base_key not in _track_cache:
+            _track_cache[base_key] = load_centerline_csv(path)
+        track = _track_cache[base_key]
+        w = _clip_import_width(track_width)
+        if w is None or abs(w - float(track.width)) < 1e-9:
+            return track
+        wkey = f"{base_key}:{w:.3f}"
+        if wkey not in _track_cache:
+            _track_cache[wkey] = track.with_width(w)
+        return _track_cache[wkey]
     if track_key not in TRACK_FACTORIES:
         raise ValueError(f"Unknown track '{track_key}'")
     if track_key not in _track_cache:
@@ -99,10 +118,13 @@ class SessionSpec:
     n_laps: int = 1
     out_lap: bool = False
     track_csv: str = ""
+    track_width: float = None
 
 
 def run_session(spec: SessionSpec):
-    track = get_track(spec.track_key, track_csv=spec.track_csv)
+    track = get_track(
+        spec.track_key, track_csv=spec.track_csv, track_width=spec.track_width,
+    )
     vehicle = Vehicle.from_json(spec.vehicle_path)
     tire = TireModel.from_vehicle(vehicle)
     out_lap = bool(spec.out_lap)

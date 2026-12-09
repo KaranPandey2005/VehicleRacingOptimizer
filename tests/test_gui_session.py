@@ -104,3 +104,34 @@ def test_gui_load_csv_selects_custom_track(tmp_path):
     assert window.track_box.currentText() == "loop.csv"
     window.close()
 
+
+def test_gui_width_spin_enabled_only_for_csv(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app.gui import MainWindow
+
+    t = np.linspace(0.0, 2.0 * np.pi, 80, endpoint=False)
+    csv = tmp_path / "loop.csv"
+    np.savetxt(
+        csv,
+        np.column_stack([80.0 * np.cos(t), 40.0 * np.sin(t)]),
+        delimiter=",",
+        header="x_m,y_m",
+        comments="# ",
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert not window.width_spin.isEnabled()
+    assert window._spec().track_width is None
+    assert window._add_csv_track(str(csv))
+    assert window.width_spin.isEnabled()
+    assert abs(window.width_spin.value() - 12.0) < 1e-6
+    assert abs(window._spec().track_width - 12.0) < 1e-6
+    window.width_spin.setValue(8.0)
+    spec = window._spec()
+    assert abs(spec.track_width - 8.0) < 1e-6
+    window.track_box.setCurrentIndex(0)
+    assert not window.width_spin.isEnabled()
+    assert window._spec().track_width is None
+    window.close()
+
