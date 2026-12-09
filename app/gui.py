@@ -283,9 +283,9 @@ class MainWindow(QMainWindow):
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
         layout.addWidget(title)
         blurb = QLabel(
-            "Uses the same Simulator as the CLI. Load a meters centerline "
-            "CSV for your own loop. Optimized on a big file is slow; "
-            "start with centerline."
+            "Uses the same Simulator as the CLI. Load a meters CSV or a "
+            "GPX recon lap (drive the middle of the road, then set Width). "
+            "Optimized on a big file is slow; start with centerline."
         )
         blurb.setWordWrap(True)
         layout.addWidget(blurb)
@@ -297,17 +297,25 @@ class MainWindow(QMainWindow):
         self.track_box = QComboBox()
         for name in TRACK_FACTORIES:
             self.track_box.addItem(name, "")
-        self.load_csv_btn = QPushButton("Load CSV…")
+        self.load_csv_btn = QPushButton("CSV…")
         self.load_csv_btn.setToolTip(
             "TUM-style meters centerline: x_m, y_m[, width_right, width_left[, z_m]]. "
-            "Not lat/lon or GPX. Set Width for x,y-only files (default 12 m). φ = 0. "
+            "Not lat/lon. Set Width for x,y-only files (default 12 m). φ = 0. "
             "Then pick centerline / shaped / optimized as usual."
+        )
+        self.load_gpx_btn = QPushButton("GPX…")
+        self.load_gpx_btn.setToolTip(
+            "Amateur recon lap: GPX track/route of lat/lon (optional ele). "
+            "Converted to local meters and treated as the centerline. "
+            "Drive the middle — a flying lap is the wrong map. Type Width "
+            "(not in the file, default 12 m). φ = 0. Not NMEA / LiDAR."
         )
         track_row = QWidget()
         track_layout = QHBoxLayout(track_row)
         track_layout.setContentsMargins(0, 0, 0, 0)
         track_layout.addWidget(self.track_box, 1)
         track_layout.addWidget(self.load_csv_btn)
+        track_layout.addWidget(self.load_gpx_btn)
         self.mode_box = QComboBox()
         self.mode_box.addItems(MODES)
         self.line_box = QComboBox()
@@ -335,9 +343,9 @@ class MainWindow(QMainWindow):
         self.width_spin.setValue(12.0)
         self.width_spin.setSuffix(" m")
         self.width_spin.setToolTip(
-            "Ribbon width for an imported CSV. File left/right columns start "
-            "at their mean sum; x,y-only starts at 12 m. Factory tracks "
-            "keep their own width. φ = 0."
+            "Ribbon width for an imported CSV or GPX. File left/right columns "
+            "start at their mean sum; x,y-only and GPX start at 12 m. "
+            "Factory tracks keep their own width. φ = 0."
         )
         form.addRow("Width", self.width_spin)
         layout.addLayout(form)
@@ -405,6 +413,7 @@ class MainWindow(QMainWindow):
         self.line_box.currentTextChanged.connect(self._on_selection_changed)
         self.width_spin.valueChanged.connect(self._on_width_changed)
         self.load_csv_btn.clicked.connect(self._load_track_csv)
+        self.load_gpx_btn.clicked.connect(self._load_track_gpx)
         self.run_btn.clicked.connect(self._run)
         self.save_btn.clicked.connect(self._save_plots)
         self.ref_btn.clicked.connect(self._load_reference)
@@ -470,10 +479,11 @@ class MainWindow(QMainWindow):
 
     def _add_csv_track(self, path: str) -> bool:
         path = os.path.abspath(path)
+        kind = "GPX" if path.lower().endswith(".gpx") else "CSV"
         try:
             track = get_track("", track_csv=path)
         except Exception as exc:
-            QMessageBox.warning(self, "Could not load CSV", str(exc))
+            QMessageBox.warning(self, f"Could not load {kind}", str(exc))
             return False
         self._csv_widths.setdefault(path, float(track.width))
         for i in range(self.track_box.count()):
@@ -491,6 +501,17 @@ class MainWindow(QMainWindow):
             "Load centerline CSV (meters x, y)",
             start,
             "CSV (*.csv);;All files (*)",
+        )
+        if path:
+            self._add_csv_track(path)
+
+    def _load_track_gpx(self):
+        start = TRACKS_DIR if os.path.isdir(TRACKS_DIR) else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Load GPX recon (lat/lon track — drive the middle)",
+            start,
+            "GPX (*.gpx);;All files (*)",
         )
         if path:
             self._add_csv_track(path)

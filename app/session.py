@@ -67,13 +67,32 @@ def load_centerline_csv(path: str, ds: float = IMPORT_DS_M, width=None) -> Track
     return Track.from_centerline_csv(path, ds=float(ds), name=name, width=w)
 
 
+def load_gpx(path: str, ds: float = IMPORT_DS_M, width=None) -> Track:
+    """GPX recon (lat/lon) → local-meter Track. φ = 0. Width typed, not in file."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"No GPX at {path}")
+    name = os.path.splitext(os.path.basename(path))[0]
+    w = _clip_import_width(width)
+    return Track.from_gpx(path, ds=float(ds), name=name, width=w)
+
+
+def _load_imported_path(path: str, ds: float = IMPORT_DS_M, width=None) -> Track:
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".gpx":
+        return load_gpx(path, ds=ds, width=width)
+    return load_centerline_csv(path, ds=ds, width=width)
+
+
 def get_track(track_key: str, track_csv: str = "", track_width=None) -> Track:
     csv = (track_csv or "").strip()
     if csv:
         path = os.path.abspath(csv)
-        base_key = "csv:" + path
+        ext = os.path.splitext(path)[1].lower()
+        prefix = "gpx:" if ext == ".gpx" else "csv:"
+        base_key = prefix + path
         if base_key not in _track_cache:
-            _track_cache[base_key] = load_centerline_csv(path)
+            _track_cache[base_key] = _load_imported_path(path)
         track = _track_cache[base_key]
         w = _clip_import_width(track_width)
         if w is None or abs(w - float(track.width)) < 1e-9:
@@ -94,9 +113,9 @@ def slow_run_warning(track_key: str, line_mode: str, track_csv: str = "") -> str
         return ""
     if (track_csv or "").strip():
         return (
-            "Imported CSV + optimized is greedy QSS on that ribbon. "
+            "Imported CSV/GPX + optimized is greedy QSS on that ribbon. "
             "Run centerline first to check the loop closed. "
-            "Spa-sized files take minutes. φ = 0."
+            "The GPX path is the recon line (drive the middle). φ = 0."
         )
     if track_key == "Spa-Francorchamps":
         return (

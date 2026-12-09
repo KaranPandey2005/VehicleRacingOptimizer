@@ -35,7 +35,9 @@ car** you simulate, not just the track shape.
 - Integrates lap time and derives telemetry (speed, g's, friction utilization).
 - Plots the track, a speed-colored racing line, and telemetry channels.
 - Desktop GUI (`python3 -m app.gui`) to pick car / track / mode / weather / line
-  and run the same Simulator without the CLI. After a run, **Lap replay**
+  and run the same Simulator without the CLI. **CSV…** loads a meters
+  centerline; **GPX…** loads a lat/lon recon lap (drive the middle, then
+  type Width). After a run, **Lap replay**
   plays a dot along the line at QSS \(v(s)\) (slows in braking, speeds up on
   straights) with a speedometer, sector times, and lap time. Spa uses
   FIA-style S1–S3 (Les Combes / Stavelot / finish); the rectangle and
@@ -78,6 +80,7 @@ VehicleRacingOptimizer/
 │   ├── track/
 │   │   ├── geometry.py      # analytic straight/arc segment builder (turtle graphics)
 │   │   ├── elevation.py     # z(s), grade, κ_v, optional φ(s) bank
+│   │   ├── gpx.py           # GPX recon lat/lon → local meters (not NMEA / LiDAR)
 │   │   └── track.py         # Track class: centerline, z, boundaries, curvature queries
 │   ├── vehicle/
 │   │   ├── vehicle.py       # Vehicle config dataclass, JSON load/save
@@ -304,7 +307,7 @@ stored n(s) line**, not OSM centerline. Do not invent Spa φ.
 
 ### Phase 11: Measured track → optimizer → HUD
 
-Future goal. Not started. Not implemented.
+GPX recon import is in. LiDAR walls are not.
 
 The product is **map a real loop, then use everything this repo already
 does.** LiDAR (or a driven GPS path) is only the **mapper**. The racing
@@ -329,7 +332,7 @@ It is not Phase 9 (correlation). It does not range the kart ahead. It
 does not pick the line from the sensor. It is not a live in-car
 Catalyst clone.
 
-**What the mapper gives.** Two equivalent inputs, both unfinished:
+**What the mapper gives.** Two equivalent inputs; LiDAR is still unfinished:
 
 - **2D LiDAR (lab / small loop).** A spinning unit at wall height returns
   a ring of **walls**, not the racing line. One flat scan does not see
@@ -338,14 +341,17 @@ Catalyst clone.
   edge is taped, offset by half the track width; if both walls are
   scanned, the centerline is the middle.
 - **Driven path (GPS or logged x,y).** The path of a reconnaissance lap
-  *is* a centerline (average a few laps if noisy). This is the practical
-  mapper for an outdoor kart track. Same importer as the lidar result:
-  a closed `x_m, y_m` table, optional left/right half-widths.
+  *is* the centerline (first closed lap if the file has several; no
+  averaging in V1). This is the practical mapper for an amateur outdoor
+  loop. The GUI **GPX…** button converts lat/lon to local meters, then
+  the same `Track` as a meters CSV. Type ribbon width; it is not in the
+  file. A flying lap is the wrong map — drive the middle. Famous circuits
+  still use a meters CSV (Spa), not an in-traffic GPX.
 
 Raw points will not close to 1e-13 m. Force geometric closure, then load
-like Spa. `data/tracks/` is reserved for that file. There is no lidar or
-GPX loader yet — do not dump a polar ring or a raw NMEA stream into
-`Track`.
+like Spa. `data/tracks/` is reserved for that file. There is a GPX recon
+loader; there is no lidar or NMEA loader — do not dump a polar ring or a
+raw NMEA stream into `Track`.
 
 **What is already wired downstream (do not rebuild).** Feed that
 `Track` into the existing `Simulator`. Cars stay the JSON vehicles
@@ -355,10 +361,11 @@ polishes when available (25 IPOPT iters if `n_z ≤ 12`). Spa is 27 peaks /
 54 vars — greedy only, no IPOPT finite-diff (that was another ~200 thermal
 QSS evals). A stored `spa_f3_offset.csv` is one QSS. Lap replay already plays QSS \(v(s)\) with
 FIA-style sectors on Spa and four created sectors on the rectangle.
-The HUD already shows the line, estimated corner loads, and
-`Δ = t_live(s) − t_ghost(s)` vs the previous completed run on the same
-track. Phase 11 still needs: the importer, HUD **sector** times vs that
-ghost, and (later) projecting a logged GPS lap onto the measured `s`.
+The HUD already shows the line, estimated corner loads, sector times vs
+the previous lap, and `Δ = t_live(s) − t_ghost(s)` vs the previous
+completed run on the same track. GPX recon import is in. Phase 11 still
+needs LiDAR walls and (later) projecting a logged flying-lap GPS onto
+the measured `s` as an overlay, not as the map.
 
 **What this phase is not.** Not validation. Numbers stay unvalidated.
 It does not replace analytic tracks or Spa. It does not claim the scan

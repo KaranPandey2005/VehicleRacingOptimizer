@@ -131,6 +131,24 @@ class Track:
                            smooth_window=smooth_window, name=name, z=z)
 
     @classmethod
+    def from_gpx(cls, path, width=None, ds=1.0, closed=True, smooth_window=51,
+                 name="track"):
+        """
+        Load a GPX recon track/route (lat/lon, optional ele). Converted to
+        local meters, first closed lap kept, then same as from_xy.
+        Default width 12 m (type a ribbon after). φ = 0. Not NMEA / LiDAR.
+        """
+        from src.track.gpx import gpx_polyline
+
+        x, y, z = gpx_polyline(path)
+        if width is None:
+            width = 12.0
+        else:
+            width = float(width)
+        return cls.from_xy(x, y, width=width, ds=ds, closed=closed,
+                           smooth_window=smooth_window, name=name, z=z)
+
+    @classmethod
     def spa_francorchamps(cls, ds=2.0, track_width=None, smooth_window=51,
                           name="Circuit de Spa-Francorchamps"):
         """
