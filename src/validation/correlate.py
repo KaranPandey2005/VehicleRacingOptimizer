@@ -148,6 +148,8 @@ def load_gpx_overlay(track, path: str) -> dict:
     return {
         "s": s,
         "v": v,
+        "x": x,
+        "y": y,
         "path": path,
         "n_m": dist,
         "mean_abs_n_m": float(np.mean(dist)),

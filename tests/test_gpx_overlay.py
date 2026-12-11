@@ -83,6 +83,7 @@ def test_gpx_overlay_projects_onto_the_map_not_a_new_track():
     assert trace["aligned"] == "geo"
     assert "logged" in trace["label"].lower()
     assert trace["s"].size == trace["v"].size
+    assert trace["x"].size == trace["y"].size == trace["v"].size
     assert float(np.max(trace["s"])) <= track.length + 1e-6
     assert trace["mean_abs_n_m"] < 8.0
     assert 3.0 < float(np.mean(trace["v"])) < 8.0
@@ -193,7 +194,43 @@ def test_gui_loads_gpx_overlay_onto_the_current_map(tmp_path):
     assert window._ref_trace is not None
     assert window._ref_trace["aligned"] == "geo"
     assert window._ref_trace["v"].size >= 3
+    assert window._ref_trace["x"].size == window._ref_trace["y"].size
     window.close()
+
+
+def test_speed_map_draws_logged_gpx_xy():
+    import matplotlib.pyplot as plt
+    from src.visualization.track_plot import overlay_has_xy, plot_speed_map
+
+    x, y = _ellipse_xy()
+    lat, lon = _xy_to_ll(x, y)
+    times = _iso_times(len(lat), dt_s=1.0)
+    with tempfile.TemporaryDirectory() as d:
+        recon = os.path.join(d, "recon.gpx")
+        flyer = os.path.join(d, "flyer.gpx")
+        _write_gpx(recon, lat, lon)
+        _write_gpx(flyer, lat, lon, times=times)
+        track = Track.from_gpx(recon, width=12.0, ds=2.0)
+        trace = load_gpx_overlay(track, flyer)
+
+    class _Result:
+        vehicle_name = "test"
+        mode = "attack"
+        weather = "dry"
+        lap_time = 50.0
+        profile = {
+            "x": track.x,
+            "y": track.y,
+            "v": np.full_like(track.s, 20.0),
+        }
+
+    assert overlay_has_xy(trace)
+    assert not overlay_has_xy({"s": [0, 1], "v": [1, 2]})
+    fig, ax = plt.subplots()
+    plot_speed_map(track, _Result(), ax=ax, overlay=trace)
+    labels = " ".join(ln.get_label() or "" for ln in ax.get_lines())
+    assert "logged" in labels.lower() or "gpx" in labels.lower()
+    plt.close(fig)
 
 
 def test_flying_lap_xy_is_not_a_track():

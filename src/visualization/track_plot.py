@@ -8,6 +8,29 @@ import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
 
 
+def overlay_has_xy(overlay) -> bool:
+    if overlay is None:
+        return False
+    x = overlay.get("x")
+    y = overlay.get("y")
+    if x is None or y is None:
+        return False
+    return np.asarray(x).size >= 2 and np.asarray(y).size >= 2
+
+
+def plot_logged_overlay(ax, overlay, zorder=5):
+    """Dashed GPS / logged path in track meters. No-op for s,v-only CSV overlays."""
+    if not overlay_has_xy(overlay):
+        return
+    ax.plot(
+        overlay["x"], overlay["y"],
+        color="black", linestyle="--", linewidth=1.4,
+        label=overlay.get("label") or "logged GPX",
+        zorder=zorder,
+        solid_capstyle="round",
+    )
+
+
 def plot_track(track, ax=None, show=False):
     if ax is None:
         span = max(track.x.max() - track.x.min(), track.y.max() - track.y.min())
@@ -27,7 +50,7 @@ def plot_track(track, ax=None, show=False):
     return ax
 
 
-def plot_speed_map(track, result, ax=None, show=False, cmap="RdYlGn"):
+def plot_speed_map(track, result, ax=None, show=False, cmap="RdYlGn", overlay=None):
     """Plot the racing line colored by speed, with track boundaries for context."""
     if ax is None:
         span = max(track.x.max() - track.x.min(), track.y.max() - track.y.min())
@@ -57,6 +80,9 @@ def plot_speed_map(track, result, ax=None, show=False, cmap="RdYlGn"):
 
     cbar = ax.figure.colorbar(line, ax=ax, fraction=0.04, pad=0.02)
     cbar.set_label("Speed (km/h)")
+    plot_logged_overlay(ax, overlay, zorder=6)
+    if overlay_has_xy(overlay):
+        ax.legend(loc="upper right", fontsize=8)
 
     if show:
         plt.show()
@@ -319,7 +345,7 @@ def plot_offset_vs_s(track, lines, ax=None, show=False, title=None):
     return ax
 
 
-def _plot_one_inset(ax, track, lines, i_c, title, pad_m):
+def _plot_one_inset(ax, track, lines, i_c, title, pad_m, overlay=None):
     colors = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple"]
     styles = ["-", "--", "-.", ":", (0, (5, 1))]
     x0, y0 = float(track.x[i_c]), float(track.y[i_c])
@@ -327,6 +353,7 @@ def _plot_one_inset(ax, track, lines, i_c, title, pad_m):
     ax.plot(track.right_x, track.right_y, color="black", linewidth=2.0, zorder=2)
     ax.plot(track.x, track.y, color="0.55", linewidth=1.4, linestyle=":",
             zorder=3, label="centerline")
+    plot_logged_overlay(ax, overlay, zorder=5)
     for i, (name, line) in enumerate(lines.items()):
         ax.plot(line["x"], line["y"], color=colors[i % len(colors)],
                 linestyle=styles[i % len(styles)], linewidth=3.2,
@@ -357,7 +384,7 @@ def list_corner_insets(track, lines=None):
 
 
 def plot_single_corner_inset(track, lines, corner_index, ax=None, pad_m=None,
-                             title=None, show=False):
+                             title=None, show=False, overlay=None):
     """One true-scale zoomed corner (used by the GUI)."""
     if ax is None:
         fig, ax = plt.subplots(figsize=(7.5, 6.5))
@@ -365,7 +392,9 @@ def plot_single_corner_inset(track, lines, corner_index, ax=None, pad_m=None,
         fig = ax.figure
     if pad_m is None:
         pad_m = max(2.2 * float(track.width), 16.0)
-    _plot_one_inset(ax, track, lines, int(corner_index), title or "", pad_m)
+    _plot_one_inset(
+        ax, track, lines, int(corner_index), title or "", pad_m, overlay=overlay,
+    )
     if show:
         plt.show()
     return ax

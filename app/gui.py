@@ -36,7 +36,7 @@ from app.session import (
 )
 from src.simulation.results import save_run
 from src.visualization.track_plot import (
-    list_corner_insets, plot_single_corner_inset, plot_speed_map,
+    list_corner_insets, overlay_has_xy, plot_single_corner_inset, plot_speed_map,
     plot_telemetry, plot_track, telemetry_panel_count,
 )
 from src.visualization.lap_replay import (
@@ -665,7 +665,7 @@ class MainWindow(QMainWindow):
     def _draw_result(self, track, result):
         self.speed_fig.clear()
         ax = self.speed_fig.add_subplot(111)
-        plot_speed_map(track, result, ax=ax)
+        plot_speed_map(track, result, ax=ax, overlay=self._ref_trace)
         self.speed_fig.tight_layout()
         self.speed_canvas.draw_idle()
 
@@ -741,6 +741,7 @@ class MainWindow(QMainWindow):
             self._corner_idx[i],
             ax=ax,
             title=title,
+            overlay=self._ref_trace,
         )
         self.inset_fig.tight_layout()
         self.inset_canvas.draw_idle()
@@ -789,6 +790,10 @@ class MainWindow(QMainWindow):
             f"(max |Δv| {stats['max_abs_mps'] * 3.6:.1f} km/h){extra} "
             f"— not a μ fit"
         )
+        if overlay_has_xy(self._ref_trace):
+            self._draw_result(self._last_track, self._last_result)
+            if self._corner_idx:
+                self._draw_selected_corner()
         return True
 
     def _draw_correlation(self):
