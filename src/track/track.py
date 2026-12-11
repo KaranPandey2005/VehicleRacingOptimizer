@@ -30,7 +30,7 @@ _TRACKS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "track
 
 class Track:
     def __init__(self, s, x, y, heading, curvature, width, name="track", z=None,
-                 phi=None):
+                 phi=None, geo_origin=None):
         self.s = np.asarray(s, dtype=float)
         self.x = np.asarray(x, dtype=float)
         self.y = np.asarray(y, dtype=float)
@@ -38,6 +38,9 @@ class Track:
         self.curvature = np.asarray(curvature, dtype=float)
         self.width = float(width)  # meters, constant for V1
         self.name = name
+        self.geo_origin = None
+        if geo_origin is not None:
+            self.geo_origin = (float(geo_origin[0]), float(geo_origin[1]))
         n = len(self.s)
         if z is None:
             self.z = np.zeros(n, dtype=float)
@@ -140,13 +143,15 @@ class Track:
         """
         from src.track.gpx import gpx_polyline
 
-        x, y, z = gpx_polyline(path)
+        x, y, z, origin = gpx_polyline(path)
         if width is None:
             width = 12.0
         else:
             width = float(width)
-        return cls.from_xy(x, y, width=width, ds=ds, closed=closed,
-                           smooth_window=smooth_window, name=name, z=z)
+        track = cls.from_xy(x, y, width=width, ds=ds, closed=closed,
+                            smooth_window=smooth_window, name=name, z=z)
+        track.geo_origin = origin
+        return track
 
     @classmethod
     def spa_francorchamps(cls, ds=2.0, track_width=None, smooth_window=51,
@@ -189,6 +194,7 @@ class Track:
         return Track(
             self.s, self.x, self.y, self.heading, self.curvature, self.width,
             name=name or self.name, z=z, phi=self.phi,
+            geo_origin=self.geo_origin,
         )
 
     def with_width(self, width, name=None):
@@ -199,6 +205,7 @@ class Track:
         return Track(
             self.s, self.x, self.y, self.heading, self.curvature, w,
             name=name or self.name, z=self.z, phi=self.phi,
+            geo_origin=self.geo_origin,
         )
 
     def with_hill(self, s_center, width, height, name=None):
@@ -211,6 +218,7 @@ class Track:
         return Track(
             self.s, self.x, self.y, self.heading, self.curvature, self.width,
             name=name or self.name, z=self.z, phi=phi,
+            geo_origin=self.geo_origin,
         )
 
     def with_bank(self, s_center, width, phi_peak, name=None):
@@ -245,6 +253,40 @@ class Track:
         x = np.interp(s_wrapped, self.s, self.x)
         y = np.interp(s_wrapped, self.s, self.y)
         return x, y
+
+    def project_xy_to_s(self, x, y, chunk=1500):
+        """
+        Nearest-point station s (m) on the closed centerline, and unsigned
+        distance (m). Used to drop a flying-lap GPS onto this map. Not a
+        racing-line fit.
+        """
+        qx = np.asarray(x, dtype=float).reshape(-1)
+        qy = np.asarray(y, dtype=float).reshape(-1)
+        nq = qx.size
+        s_out = np.empty(nq, dtype=float)
+        d_out = np.empty(nq, dtype=float)
+        p0x, p0y = self.x, self.y
+        p1x, p1y = np.roll(self.x, -1), np.roll(self.y, -1)
+        vx, vy = p1x - p0x, p1y - p0y
+        vv = np.maximum(vx * vx + vy * vy, 1e-18)
+        ds = np.hypot(vx, vy)
+        s0 = self.s
+        step = max(int(chunk), 1)
+        for a in range(0, nq, step):
+            b = min(a + step, nq)
+            wx = qx[a:b, None] - p0x[None, :]
+            wy = qy[a:b, None] - p0y[None, :]
+            t = np.clip((wx * vx + wy * vy) / vv, 0.0, 1.0)
+            dx = wx - t * vx
+            dy = wy - t * vy
+            d2 = dx * dx + dy * dy
+            j = np.argmin(d2, axis=1)
+            rows = np.arange(b - a)
+            t_best = t[rows, j]
+            s_at = s0[j] + t_best * ds[j]
+            s_out[a:b] = np.mod(s_at, self.length)
+            d_out[a:b] = np.sqrt(d2[rows, j])
+        return s_out, d_out
 
     def z_at_s(self, s_query):
         s_wrapped = np.mod(s_query, self.length)

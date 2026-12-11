@@ -48,6 +48,18 @@ def _write_gpx(path, lat, lon, ele=None, kind="trkpt"):
         f.write("\n".join(parts))
 
 
+def test_with_width_keeps_geo_origin():
+    x, y = _ellipse_xy()
+    lat, lon = _xy_to_ll(x, y)
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "loop.gpx")
+        _write_gpx(path, lat, lon)
+        track = load_gpx(path)
+        wide = track.with_width(8.0)
+    assert track.geo_origin is not None
+    assert wide.geo_origin == track.geo_origin
+
+
 def test_gpx_ellipse_closes_in_meters_not_degrees():
     x, y = _ellipse_xy()
     lat, lon = _xy_to_ll(x, y)
@@ -177,8 +189,10 @@ def test_gpx_polyline_matches_from_gpx():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "loop.gpx")
         _write_gpx(path, lat, lon)
-        px, py, pz = gpx_polyline(path)
+        px, py, pz, origin = gpx_polyline(path)
         track = Track.from_gpx(path, width=12.0, ds=2.0)
     assert px.size >= 3
     assert pz is None
+    assert origin[0] > 40.0
+    assert track.geo_origin is not None
     assert track.is_closed(tol=3.0)

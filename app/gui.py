@@ -45,7 +45,8 @@ from src.visualization.lap_replay import (
 )
 from src.visualization.driver_hud import sector_compare_rows
 from src.validation.correlate import (
-    compare_speed, load_speed_csv, load_target, plot_speed_correlation,
+    compare_speed, load_gpx_overlay, load_speed_csv, load_target,
+    plot_speed_correlation,
 )
 from app.hud import DriverHudDialog
 
@@ -389,8 +390,13 @@ class MainWindow(QMainWindow):
         self.run_btn.setDefault(True)
         self.save_btn = QPushButton("Save plots")
         self.save_btn.setEnabled(False)
-        self.ref_btn = QPushButton("Overlay v(s) CSV")
+        self.ref_btn = QPushButton("Overlay v(s)…")
         self.ref_btn.setEnabled(False)
+        self.ref_btn.setToolTip(
+            "After a run: overlay a logged s,v CSV or a flying-lap GPX "
+            "(timestamps → v, projected onto this map's s). Not a new track "
+            "and not a μ fit. Drive the middle for the map; overlay is the hot lap."
+        )
         btn_row.addWidget(self.run_btn)
         btn_row.addWidget(self.save_btn)
         btn_row.addWidget(self.ref_btn)
@@ -402,8 +408,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.summary, 1)
 
         note = QLabel(
-            "Illustrative sim — overlay a logged v(s) on Correlation; "
-            "do not treat a pole delta as a reason to retune μ."
+            "Illustrative sim — overlay a logged v(s) CSV or a flying-lap "
+            "GPX on Correlation; do not treat a pole delta as a reason to "
+            "retune μ."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #555; font-size: 11px;")
@@ -739,33 +746,50 @@ class MainWindow(QMainWindow):
         self.inset_canvas.draw_idle()
 
     def _load_reference(self):
+        start = os.path.join(os.path.dirname(__file__), "..", "data", "validation")
         path, _ok = QFileDialog.getOpenFileName(
             self,
-            "Logged speed CSV (s_m, v_mps or v_kmh)",
-            os.path.join(os.path.dirname(__file__), "..", "data", "validation"),
-            "CSV (*.csv);;All files (*)",
+            "Logged v(s) CSV or flying-lap GPX (overlay, not a map)",
+            start,
+            "Overlay (*.csv *.gpx);;CSV (*.csv);;GPX (*.gpx);;All files (*)",
         )
-        if not path:
-            return
+        if path:
+            self._load_overlay_file(path)
+
+    def _load_overlay_file(self, path: str) -> bool:
         try:
-            self._ref_trace = load_speed_csv(path)
+            if str(path).lower().endswith(".gpx"):
+                if self._last_track is None:
+                    raise ValueError(
+                        "Run a lap first so the flying-lap GPX can project "
+                        "onto that map. Overlay is not a new track."
+                    )
+                self._ref_trace = load_gpx_overlay(self._last_track, path)
+            else:
+                self._ref_trace = load_speed_csv(path)
         except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "Could not load CSV", str(exc))
-            return
+            kind = "GPX" if str(path).lower().endswith(".gpx") else "CSV"
+            QMessageBox.critical(self, f"Could not load {kind}", str(exc))
+            return False
         self._draw_correlation()
         self.plot_tabs.setCurrentIndex(self.plot_tabs.indexOf(self.corr_canvas))
         if self._last_result is None:
-            return
+            return True
         stats = compare_speed(
             self._last_result.profile["s"],
             self._last_result.profile["v"],
             self._ref_trace["s"],
             self._ref_trace["v"],
         )
+        extra = ""
+        if "mean_abs_n_m" in self._ref_trace:
+            extra = f"  ·  |n| {self._ref_trace['mean_abs_n_m']:.1f} m vs centerline"
         self.statusBar().showMessage(
             f"Overlay RMSE {stats['rmse_mps'] * 3.6:.1f} km/h  "
-            f"(max |Δv| {stats['max_abs_mps'] * 3.6:.1f} km/h) — not a μ fit"
+            f"(max |Δv| {stats['max_abs_mps'] * 3.6:.1f} km/h){extra} "
+            f"— not a μ fit"
         )
+        return True
 
     def _draw_correlation(self):
         self.corr_fig.clear()
@@ -773,7 +797,7 @@ class MainWindow(QMainWindow):
         if self._last_result is None:
             ax.text(
                 0.5, 0.5,
-                "Run a lap, then Overlay v(s) CSV.\n"
+                "Run a lap, then Overlay v(s)… (CSV or flying-lap GPX).\n"
                 "This tab is an overlay, not a μ fit.",
                 ha="center", va="center",
             )

@@ -121,6 +121,41 @@ def load_speed_csv(path: str) -> dict:
     return {"s": arr[order, 0], "v": arr[order, 1], "path": path}
 
 
+def load_gpx_overlay(track, path: str) -> dict:
+    """
+    Flying-lap GPX → {s, v} on this track's centerline.
+
+    Not a new map. Does not retune μ. Needs <time> or speed tags.
+    """
+    from src.track.gpx import flying_lap_xy
+
+    path = os.path.abspath(path)
+    origin = getattr(track, "geo_origin", None)
+    x, y, v, meta = flying_lap_xy(
+        path,
+        geo_origin=origin,
+        align_xy=None if origin is not None else (track.x, track.y),
+    )
+    s, dist = track.project_xy_to_s(x, y)
+    median_n = float(np.median(dist))
+    limit = max(25.0, 2.0 * float(track.width))
+    if median_n > limit:
+        raise ValueError(
+            f"GPX does not lie on this map (median offset {median_n:.0f} m). "
+            "Overlay is the flying lap, not a new track. Load the recon GPX "
+            "as the map first."
+        )
+    return {
+        "s": s,
+        "v": v,
+        "path": path,
+        "n_m": dist,
+        "mean_abs_n_m": float(np.mean(dist)),
+        "aligned": meta["aligned"],
+        "label": "logged GPX",
+    }
+
+
 def speed_rmse(s_sim, v_sim, s_ref, v_ref, n: int = 401) -> float:
     return float(compare_speed(s_sim, v_sim, s_ref, v_ref, n=n)["rmse_mps"])
 
@@ -184,7 +219,7 @@ def plot_speed_correlation(s_sim, v_sim, ref=None, ax=None, title=None, note=Non
             color="black",
             linewidth=1.2,
             linestyle="--",
-            label="logged",
+            label=(ref.get("label") if isinstance(ref, dict) else None) or "logged",
         )
     ax.set_xlabel("Lap fraction")
     ax.set_ylabel("Speed (km/h)")

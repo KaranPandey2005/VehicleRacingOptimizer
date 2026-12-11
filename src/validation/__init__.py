@@ -3,6 +3,7 @@
 from src.validation.correlate import (
     compare_speed,
     lap_fraction,
+    load_gpx_overlay,
     load_speed_csv,
     load_target,
     plot_speed_correlation,
@@ -12,6 +13,7 @@ from src.validation.correlate import (
 __all__ = [
     "compare_speed",
     "lap_fraction",
+    "load_gpx_overlay",
     "load_speed_csv",
     "load_target",
     "plot_speed_correlation",

@@ -21,7 +21,9 @@ python3 -m app.correlate --csv data/validation/f3_spa_speed.csv
 python3 -m app.correlate --line shaped
 ```
 
-Or in the GUI: **Overlay v(s) CSV**.
+Or in the GUI: **Overlay v(s)…** (CSV, or a flying-lap GPX after you
+have loaded the recon as the map). The GPX is projected onto that
+centerline `s`; it is not a second track and it does not retune μ.
 
 `targets.json` holds the published F3 Spa pole (2:04.253) as a **scalar** target only.
 

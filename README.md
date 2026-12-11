@@ -46,7 +46,8 @@ car** you simulate, not just the track shape.
   estimated 4-corner loads, and Δ vs the previous lap on this track.
   It is not a 3D game, not a live LiDAR gap, not TPMS, and not driving
   advice. GUI default is **hot tires** (T₀ = T_opt, flying lap). Uncheck
-  to start at 30 °C track temperature. **Overlay v(s) CSV** is Phase 9.
+  to start at 30 °C track temperature. **Overlay v(s)…** is Phase 9
+  (CSV or flying-lap GPX; not a μ fit).
 - Every completed lap (including unvalidated / fallback runs) appends one row
   to `data/results/runs.db` (tracked in git).
 
@@ -363,9 +364,9 @@ QSS evals). A stored `spa_f3_offset.csv` is one QSS. Lap replay already plays QS
 FIA-style sectors on Spa and four created sectors on the rectangle.
 The HUD already shows the line, estimated corner loads, sector times vs
 the previous lap, and `Δ = t_live(s) − t_ghost(s)` vs the previous
-completed run on the same track. GPX recon import is in. Phase 11 still
-needs LiDAR walls and (later) projecting a logged flying-lap GPS onto
-the measured `s` as an overlay, not as the map.
+completed run on the same track. GPX recon import is in. A flying-lap
+GPX overlay projects onto the map's `s` (Correlation tab; not a μ fit).
+Phase 11 still needs LiDAR walls.
 
 **What this phase is not.** Not validation. Numbers stay unvalidated.
 It does not replace analytic tracks or Spa. It does not claim the scan
